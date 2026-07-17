@@ -107,9 +107,8 @@ def _fill_poly(ax, geom, **kw):
 def _draw_move_arrow(ax, move_arrow, move_direction: str, extent) -> None:
     """在实况图上画"未来1h移向"箭头：方向取主威胁团质心首末位移（与文案同源）。
 
-    简单黑色直线箭头（无描边）。箭头锚定在起点（实况主威胁团质心），
-    长度按画布尺寸归一化放大到约 25% 画幅，避免外推位移过小时箭头看不见，
-    同时不随帧数变化产生忽长忽短的视觉跳变。
+    箭头锚定在起点（实况主威胁团质心），长度归一化到约 25% 画幅，
+    避免外推位移过小时箭头看不见、且不随帧数产生忽长忽短。
     """
     if not move_arrow or move_direction in ("", "少动"):
         return
@@ -124,7 +123,7 @@ def _draw_move_arrow(ax, move_arrow, move_direction: str, extent) -> None:
     if norm <= 0:
         return
 
-    # 画幅尺度：有 extent 用 extent，否则回退到坐标轴当前范围。
+    # 画幅尺度：优先 extent，否则用坐标轴当前范围
     if extent:
         span_x = abs(extent[1] - extent[0])
         span_y = abs(extent[3] - extent[2])
@@ -138,7 +137,6 @@ def _draw_move_arrow(ax, move_arrow, move_direction: str, extent) -> None:
     x_start, y_start = lon0, lat0
     x_end, y_end = x_start + ux * arrow_len, y_start + uy * arrow_len
 
-    # 简单黑色直线箭头（无描边）。
     ax.annotate(
         "",
         xy=(x_end, y_end),
@@ -146,9 +144,9 @@ def _draw_move_arrow(ax, move_arrow, move_direction: str, extent) -> None:
         zorder=10,
         arrowprops=dict(
             arrowstyle="-|>",
-            color="#00008B",      # 深蓝色（darkblue），比纯黑更醒目
-            linewidth=6.0,        # 加粗
-            mutation_scale=36,    # 箭头头部随之放大，与更粗的杆体协调
+            color="#00008B",      # darkblue
+            linewidth=6.0,
+            mutation_scale=36,
             shrinkA=0,
             shrinkB=0,
         ),
@@ -166,8 +164,8 @@ def render_radar_png(
     """渲染实况图。
 
     move_arrow：可选 ((lat0, lon0), (lat1, lon1))，趋势预测主威胁团质心首末点，
-        给定时在图上画"未来1h移向"箭头（方向取首末位移，与文案口径一致）；
-        None 或"少动"时不画。move_direction 为对应中文方位，用于箭头标注。
+        给定时画"未来1h移向"箭头；None 或"少动"时不画。
+        move_direction 为对应中文方位。
     """
     lat = grid.lat_arr
     lon = grid.lon_arr

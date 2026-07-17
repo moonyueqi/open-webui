@@ -185,10 +185,9 @@ class SftpDataSource:
 
 
 class FtpDataSource:
-    """基于 ftplib 的 FTP 数据源（风掣降水预报数据用）。
+    """基于 ftplib 的 FTP 数据源（风掣降水预报数据用，与雷达 SFTP 不同服务器）。
 
-    风掣 nc 与雷达 SFTP 分属不同服务器，这里单独走 FTP；每次操作短连接，
-    失败重试一次。仅需 exists / open_binary（按整点路径直接定位文件，无需 list_dir）。
+    每次操作短连接、失败重试一次；仅需 exists / open_binary（按整点路径直接定位）。
     """
 
     kind = "ftp"

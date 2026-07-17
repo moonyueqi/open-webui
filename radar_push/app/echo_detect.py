@@ -14,8 +14,7 @@ _FOUR_CONN = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=bool)
 def robust_value(values: np.ndarray, min_points: int) -> float:
     """返回一组反射率里第 min_points 高的值（防单点尖峰）。
 
-    等价于"至少有 min_points 个格点达到的强度"。不足 min_points 个有效值时，
-    取最小有效值；全为无效时返回 nan。
+    不足 min_points 个有效值时取最小有效值；全为无效时返回 nan。
     """
     v = np.asarray(values, dtype=np.float64)
     v = v[np.isfinite(v)]
@@ -42,9 +41,7 @@ def strong_connected_mask(
 ) -> np.ndarray:
     """返回"达到强回波且四连通连通域≥min_points"的格点布尔掩膜。
 
-    用于把所有实况判断从"单格点达标"统一为"连片≥min_points 格点达标"：
-    先全网格做 refl>=strong_dbz 的四连通标注，再剔除小于 min_points 的连通域，
-    剩余格点即视为有效强回波格点，可与任意区域 mask 求交后再判断。
+    把实况判断从"单格点达标"统一为"连片≥min_points 格点达标"，可再与区域 mask 求交。
     """
     strong = np.isfinite(refl) & (refl >= strong_dbz)
     if not strong.any():
@@ -108,8 +105,7 @@ def detect_clusters(
         rows, cols = np.where(sel)
         vals = refl[rows, cols]
         max_dbz = float(np.nanmax(vals))
-        # 代表强度：块内第 min_points 高的格点值。等价于"至少有 min_points 个
-        # 格点达到该强度"，可避免单个孤立尖峰（多为杂波）把整块顶成高等级。
+        # 代表强度取块内第 min_points 高的格点值，避免孤立尖峰（多为杂波）顶高整块等级。
         robust_dbz = robust_value(vals, min_points)
         if not np.isfinite(robust_dbz):
             robust_dbz = max_dbz
@@ -133,7 +129,7 @@ def detect_clusters(
             min_dist_to_city_km=min_dist,
         ))
 
-    # 排序：先比代表强度，再比单点峰值，最后比块面积（格点数），消除"按位置先后"的偶然性。
+    # 排序：代表强度 > 单点峰值 > 块面积（格点数）。
     clusters.sort(key=lambda c: (c.robust_dbz, c.max_dbz, c.n_points), reverse=True)
     return DetectResult(
         clusters=clusters,

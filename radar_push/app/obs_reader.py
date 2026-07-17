@@ -1,10 +1,9 @@
-"""解析地面站点实况 xlsx（SURF_GUST1MIN_YYYYMMDDHHMM.xlsx）。
+"""解析地面站点实况 xlsx（PROCESSED_YYYYMMDDHHMM.xlsx）。
 
 文件为某一时刻的全省（江苏-上海一带）站点观测快照，每行一个站。关键列：
   · 站点ID / 纬度 / 经度 / 城市 / 站点名称 / 区县 / 时间
   · 小时降水量(mm)        —— 过去 1 小时累计雨量，即「小时雨强」
-  · 最大阵风风速(m/s)     —— 阵风（极大风）主用
-  · 最大瞬时风速(m/s)     —— 备用风字段
+  · 最大瞬时风速(m/s)     —— 瞬时风（极大风）主用
   · 最大风速(m/s)         —— 备用风字段
 
 缺测填充值为 999999（及以上），统一置 NaN 不参与统计。
@@ -36,7 +35,7 @@ class ObsStation:
     lat: float
     lon: float
     hour_rain_mm: float     # 小时雨强（过去1h累计），缺测为 NaN
-    gust_ms: float          # 阵风（极大风），缺测为 NaN
+    gust_ms: float          # 瞬时风（极大风），缺测为 NaN
 
 
 # 各字段的候选列名关键字（按优先级匹配第一个命中的列）。
@@ -48,8 +47,8 @@ _COL_KEYS = {
     "lat": ["纬度"],
     "lon": ["经度"],
     "hour_rain": ["小时降水量", "小时雨量"],
-    # 阵风：优先「最大阵风风速」；可由调用方通过 gust_col 覆盖
-    "gust": ["最大阵风风速", "最大瞬时风速", "极大风速", "最大风速"],
+    # 风：用「最大瞬时风速」（不使用最大阵风）；可由调用方通过 gust_col 覆盖
+    "gust": ["最大瞬时风速", "极大风速", "最大风速"],
 }
 
 
@@ -84,7 +83,7 @@ def read_obs_xlsx(
 ) -> List[ObsStation]:
     """读取实况 xlsx，返回站点列表（缺测字段为 NaN）。
 
-    gust_col_key：可选，指定阵风用列的关键字（如「最大阵风风速」「最大瞬时风速」），
+    gust_col_key：可选，指定风用列的关键字（如「最大瞬时风速」），
     覆盖默认优先级，对应配置项 OBS_GUST_COLUMN。
     """
     df = pd.read_excel(path_or_bytes)

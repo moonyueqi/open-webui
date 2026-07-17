@@ -29,7 +29,7 @@ services:
       # 风掣降水预报本地目录（FENGCHE_SOURCE=local）：宿主机 → 容器同路径，只读。
       - /bigdata/fengche-suzhou:/bigdata/fengche-suzhou:ro
       # 地面站点实况本地目录（OBS_SOURCE=local）：宿主机 → 容器同路径，只读。
-      - /bigdata/data/aws/raw:/bigdata/data/aws/raw:ro
+      - /bigdata/data/aws/processed:/bigdata/data/aws/processed:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8770/health').read()"]
       interval: 30s

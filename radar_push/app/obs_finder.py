@@ -1,11 +1,11 @@
-"""定位覆盖目标时段的地面站点实况文件（小时雨强 + 阵风快照）。
+"""定位覆盖目标时段的地面站点实况文件（小时雨强 + 瞬时风快照）。
 
 实况文件为「某一时刻的全省站点快照」，其中「小时降水量」记录该时刻**过去 1 小时**
 累计雨量。文件名时间戳为 **UTC**（与雷达 nc 一致），代表快照时刻 = 实况窗口的**结束**时刻。
 
-窗口规则（与雷达 observe_time 对齐，示例：观测 14:36 → 窗口 13:30-14:30）：
-  · 窗口结束 = 观测时刻向下取整到最近的整点或半点（:00 / :30）；
-  · 窗口 = [end - 1h, end]，「小时降水量」即此窗口累计雨量。
+窗口规则（与雷达 observe_time 对齐，示例：观测 14:18 → 窗口 13:10-14:10）：
+  · 窗口结束 = 观测时刻向下取整到最近的 10 分钟（:00/:10/:20/:30/:40/:50）；
+  · 窗口 = [end - 1h, end]，「小时降水量」即此窗口的逐十分钟滚动小时累计雨量。
 
 定位：以窗口结束时刻为基准，按 obs_step_minutes（默认 10 min，逐十分钟出文件）
 向前回退查找首个存在的实况文件，最多回退 max_lookback_minutes。
@@ -29,14 +29,14 @@ class ObsFile:
     file_dt_utc: datetime           # 实际命中文件对应的 UTC 时刻
 
 
-def resolve_window_end(observe_time: datetime, half_hour: bool = True) -> datetime:
-    """观测时刻 → 实况窗口结束时刻（向下对齐到 :00/:30 或整点）。"""
-    floored_hour = observe_time.replace(minute=0, second=0, microsecond=0)
-    if not half_hour:
-        return floored_hour
-    if observe_time.minute >= 30:
-        return floored_hour + timedelta(minutes=30)
-    return floored_hour
+def resolve_window_end(observe_time: datetime, step_minutes: int = 10) -> datetime:
+    """观测时刻 → 实况窗口结束时刻（向下对齐到最近的 step_minutes 边界）。
+
+    例：step_minutes=10 时，14:18 → 14:10，14:09 → 14:00。窗口 = [end-1h, end]。
+    """
+    step = max(1, step_minutes)
+    floored_min = (observe_time.minute // step) * step
+    return observe_time.replace(minute=floored_min, second=0, microsecond=0)
 
 
 def format_relative_path(dt_utc: datetime, template: str) -> str:
@@ -46,9 +46,9 @@ def format_relative_path(dt_utc: datetime, template: str) -> str:
       {Y} 年(4位)  {m} 月(2位)  {d} 日(2位)  {HH} 时(2位)  {MM} 分(2位)
       {Ym} 年月(6位)  {ymd} 年月日(8位)  {ymdHM} = YYYYMMDDHHMM
     例：
-      "{Y}/{m}/{d}/SURF_GUST1MIN_{ymdHM}.xlsx"
-        -> 2026/06/26/SURF_GUST1MIN_202606260030.xlsx
-      "SURF_GUST1MIN_{ymdHM}.xlsx"  -> SURF_GUST1MIN_202606260030.xlsx（平铺）
+      "{Y}/{m}/{d}/PROCESSED_{ymdHM}.xlsx"
+        -> 2026/07/01/PROCESSED_202607010010.xlsx
+      "PROCESSED_{ymdHM}.xlsx"  -> PROCESSED_202607010010.xlsx（平铺）
     """
     return template.format(
         Y=dt_utc.strftime("%Y"),
@@ -75,8 +75,11 @@ def find_obs_for_observe_time(
 
     observe_time 为带时区的本地时刻（如北京时）。窗口结束时刻换算成 UTC 后
     按 path_template 套路径；不存在则按 obs_step_minutes 逐步回退。
+
+    half_hour_boundary 已弃用（历史整点/半点对齐），窗口统一按 obs_step_minutes
+    逐十分钟对齐；保留该参数仅为调用方签名兼容。
     """
-    window_end_local = resolve_window_end(observe_time, half_hour=half_hour_boundary)
+    window_end_local = resolve_window_end(observe_time, step_minutes=obs_step_minutes)
     window_start_local = window_end_local - timedelta(hours=1)
 
     steps = max(1, max_lookback_minutes // max(1, obs_step_minutes)) + 1

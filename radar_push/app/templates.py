@@ -5,9 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Dict, List, Set
 
-# 风掣预报 / 实况提醒：均按「空串则整行省略、不回退占位符」处理。
-#   · 风掣行空：本时次风掣未就绪并已超时放弃（或未启用）——见 main._build_fengche_line；
-#   · 实况行空：本时刻无达标风雨实况——见 main._build_realtime_line。
+# 风掣预报 / 实况提醒：空串则整行省略、不回退占位符。
 
 
 def _fmt_time(dt: datetime) -> str:
@@ -40,8 +38,7 @@ def _township_block(
 ) -> str:
     """生成"具体影响乡镇（街道）如下"明细段；无任何具体乡镇时返回空串。
 
-    若某区受影响乡镇（街道）数占该区总数的比例 >= full_ratio，则折叠为
-    "大部分乡镇（街道）"，不再逐个罗列，避免大范围过程时清单过长。
+    受影响乡镇占比 >= full_ratio 的区折叠为"大部分乡镇（街道）"。
     """
     totals = district_township_total or {}
     lines: List[str] = []
@@ -111,12 +108,8 @@ def build_alert_text(
 ) -> str:
     """生成完整推送文本；will_enter_city=False 时走"无明显影响"变体。
 
-    格式：发布时间并入标题；删除落款与防范语；"将出现雷电活动"主句只列区县，
-    具体乡镇另起"具体影响乡镇如下"段落逐行罗列（无具体乡镇的区县不出现在该段）。
-
-    realtime_line / rainfall_forecast_line 分别为"实况提醒""风掣预报"两行；
-    二者为空均表示本时次该行无内容（实况无达标 / 风掣超时未就绪），整行省略
-    （不渲染、不占位）。
+    realtime_line / rainfall_forecast_line 分别为"实况提醒""风掣预报"两行，
+    为空则整行省略。
     """
     origin = _origin_text(upstream_names, local_origin_districts)
     level = _level_text(level_dbz)
@@ -131,9 +124,6 @@ def build_alert_text(
         strength_clause = f"最强回波位于{strongest_location}，强度达{level}"
     else:
         strength_clause = f"雷达回波强度达{level}"
-    # 风掣预报：仅当有就绪的风掣文案（非空）时才渲染该行；为空表示本时次风掣
-    #   未就绪并已超时放弃（或未启用），整行省略、不再回退占位符。
-    # 实况提醒：仅当有达标风雨实况（realtime_line 非空）时才渲染该行，否则整行省略。
     realtime_block = f"{realtime_line}\n" if realtime_line else ""
     observe = (
         f"【AI预报员短临提醒{_fmt_time(observe_time)}】\n"
@@ -141,7 +131,6 @@ def build_alert_text(
         f"{realtime_block}"
     )
 
-    # 风掣行尾块：非空才作为独立一行附加在文末（前置换行），为空则整段不含该行。
     forecast_tail = f"\n{rainfall_forecast_line}" if rainfall_forecast_line else ""
 
     if not will_enter_city:

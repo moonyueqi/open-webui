@@ -47,10 +47,8 @@ def _track_strongest_centroids(
 ) -> List[Tuple[int, float, float]]:
     """锁定主威胁团并跨帧最近邻跟踪，返回其质心轨迹 [(frame_idx, lat, lon), ...]。
 
-    current_centroid 为实况主威胁团质心（可选）。给定时，以它作为轨迹起点
-    （frame_idx=-1），外推帧用最近邻续在其后，使方向锚定到"实况正在盯的这个团"
-    而非外推内部独立选出的团；若实况质心与外推首个匹配团跳变 > max_jump_deg
-    （疑似不是同一团），则丢弃实况起点、回退到纯外推轨迹。
+    current_centroid 为实况主威胁团质心，给定时作为轨迹起点（frame_idx=-1）以锚定同一团；
+    若与外推首团跳变 > max_jump_deg（疑似非同一团），则丢弃实况起点回退纯外推。
     """
     track: List[Tuple[int, float, float]] = []
     prev: Optional[Tuple[float, float]] = None
@@ -72,7 +70,6 @@ def _track_strongest_centroids(
             )
             jump = float(np.hypot(c.centroid_lat - prev[0], c.centroid_lon - prev[1]))
             if jump > max_jump_deg:
-                # 实况起点与外推首团跳变过大：疑似非同一团，丢弃实况起点回退纯外推。
                 if track and track[0][0] == -1:
                     return _track_strongest_centroids(
                         per_frame_clusters, max_jump_deg, current_centroid=None
@@ -101,8 +98,7 @@ class ExtrapResult:
     trend: str
     max_dbz_in_city: float = float("nan")   # 未来各帧市内最大反射率（原始 dBZ）
     frames: List[FrameImpact] = field(default_factory=list)
-    # 方向判定所用主威胁团质心轨迹的首/末点 (lat, lon)，供实况图画移动方向箭头。
-    # 轨迹点不足或"少动"时为 None（此时不应画箭头）。
+    # 主威胁团质心轨迹首/末点 (lat, lon)，供画移动方向箭头；轨迹不足或"少动"时为 None。
     track_start: Optional[Tuple[float, float]] = None
     track_end: Optional[Tuple[float, float]] = None
 
@@ -114,8 +110,7 @@ def _affected_in_frame(
 ) -> Tuple[Dict[str, Set[str]], float]:
     """单帧：市内 >=strong_dbz 落入的区县/乡镇集合 + 市内最大反射率。
 
-    预报（外推）刻意采用宽松口径：只要单个格点达标即计入，不做四连通过滤，
-    以尽量不漏报未来可能受影响的区域。实况判断仍用四连通（见 main.py）。
+    外推采用宽松口径：单格点达标即计入，不做四连通过滤（实况判断仍用四连通，见 main.py）。
     """
     affected: Dict[str, Set[str]] = {}
     strong_city = np.isfinite(refl) & (refl >= strong_dbz) & masks.city
@@ -190,8 +185,7 @@ def analyze_extrapolation(
             centroid=centroid,
         ))
 
-    # 方向：用主威胁团轨迹首末位移定方向，避免多回波时最强块跳变产生伪移动。
-    # 给定实况质心时以其为轨迹起点，把方向锚定到实况正在盯的同一个团（见函数说明）。
+    # 用主威胁团轨迹首末位移定方向，避免多回波时最强块跳变产生伪移动。
     direction = "少动"
     track_start: Optional[Tuple[float, float]] = None
     track_end: Optional[Tuple[float, float]] = None
@@ -202,7 +196,6 @@ def analyze_extrapolation(
         (_, lat0, lon0) = track[0]
         (_, lat1, lon1) = track[-1]
         direction = bearing_to_direction(lat1 - lat0, lon1 - lon0, move_threshold_deg)
-        # 仅当确有可辨移动（非"少动"）时暴露轨迹首末点，供画箭头。
         if direction != "少动":
             track_start = (lat0, lon0)
             track_end = (lat1, lon1)

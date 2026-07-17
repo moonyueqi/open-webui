@@ -98,7 +98,6 @@ class RadarPushWorker:
             strong_dbz=self.settings.thresholds.strong_dbz,
             boundary_milestones_km=self.settings.thresholds.boundary_km_milestones,
             push_window_minutes=self.settings.thresholds.push_window_minutes,
-            full_coverage_ratio=self.settings.thresholds.full_coverage_ratio,
         )
         self.tz = ZoneInfo(self.settings.timezone)
         self._last_ts: Optional[str] = None
@@ -128,12 +127,8 @@ class RadarPushWorker:
         if rf.timestamp == self._last_ts:
             return
 
-        # 仅当本时次"完整处理结束"才标记为已处理：
-        #   · 处理中抛异常 → 不标记，下一轮重试（避免中途报错漏掉整帧）；
-        #   · 数据未就绪（Et/TreRef 缺失、网格不匹配，_process_timestamp 返回 False）
-        #     → 不标记，待数据落盘后下一轮重试；
-        #   · 正常处理完（含"无强回波""被去重/节流抑制"等正常 return，返回 True）
-        #     → 标记为已处理，不再重复处理同一时次。
+        # 仅当 _process_timestamp 返回 True（完整处理结束）才标记已处理；
+        # 返回 False（数据未就绪）或抛异常时不标记，下一轮重试。
         try:
             processed = self._process_timestamp(rf)
         except Exception:
@@ -179,17 +174,14 @@ class RadarPushWorker:
             )
             return False
 
-        # 外推产品 TreRef 缺失时，与 Et 同样处理：不推进 _last_ts，待落盘后重试。
-        # 没有外推无法判断移动/趋势/是否入市，宁可等待也不发"默认占位"的预报文案。
+        # TreRef 缺失：没有外推无法判断移动/趋势/是否入市，等待落盘后重试
         if not has_treref(self.ds, rf):
             log.info("TreRef 缺失：%s，等待外推数据，本轮跳过（不推送）", rf.treref_rel_path)
             return False
 
-        # refl_raw：仅含强度信息的反射率（无 ET 过滤），用于"雷达监测"段——
-        # 该段只描述实况强回波分布，不附加"对流顶高≥7km"的限定。
+        # refl_raw：无 ET 过滤，用于"雷达监测"段描述实况强回波分布。
         refl_raw = grid.refl.copy()
-        # refl_strong：在 refl_raw 基础上抹掉顶高不足（ET<et_min_km）的格点，
-        # 用于推送决策、预报乡镇明细、强对流类型判别（"真对流"口径）。
+        # refl_strong：抹掉顶高不足（ET<et_min_km）的格点，用于推送决策与强对流判别。
         refl_strong = refl_raw.copy()
         low_top = ~(np.isfinite(et) & (et >= th.et_min_km))
         refl_strong[low_top] = np.nan
@@ -202,8 +194,7 @@ class RadarPushWorker:
             level_step=th.level_step_dbz, dist_to_city_km=masks.dist_to_city_km,
         )
 
-        # 全网格"有效强回波"掩膜：仅保留四连通且≥min_points 的连片格点，
-        # 推送/预报相关实况判断（市内最大值/区县/乡镇/上游/缓冲区）统一基于此。
+        # 有效强回波掩膜：四连通且≥min_points 的连片格点，实况判断统一基于此
         valid_strong = strong_connected_mask(
             refl_strong,
             strong_dbz=th.strong_dbz,
@@ -253,9 +244,7 @@ class RadarPushWorker:
                     strongest_location = _cname
                     break
 
-        # ===== "雷达监测"段专用值（无 ET 过滤）=====
-        # 最强回波等级与位置：取无 ET 过滤的全局最强块（即雷达上真正最强的回波，
-        # 不受顶高限制）。det_mon 必非空（valid_strong 是其子集且已通过 has_strong）。
+        # "雷达监测"段：取无 ET 过滤的全局最强块（雷达上真正最强、不受顶高限制）
         mon_level_dbz = strongest.level_dbz
         mon_strongest_location = strongest_location
         if det_mon.clusters:
@@ -275,13 +264,11 @@ class RadarPushWorker:
                         mon_strongest_location = _cname
                         break
 
-        # 对流类型判别用"市内 ET 最大值"，与"未来影响本市"语义一致（不取可能在市外的最强块）。
-        # 市内暂无有效 ET（回波尚未进市）时回退到实况最强块 ET。
+        # 对流类型判别用"市内 ET 最大值"；市内暂无有效 ET 时回退到实况最强块 ET
         et_city = et[masks.city & np.isfinite(et)]
         city_et_max = float(et_city.max()) if et_city.size else strongest_et_km
 
-        # 此处 TreRef 必然存在（缺失已在前面提前 return）。
-        # will_enter 默认 False：仅当外推算出入市、或实况已影响区县时才判定"会影响本市"。
+        # will_enter 默认 False：仅外推算出入市、或实况已影响区县时才判"会影响本市"
         will_enter = False
         direction = "少动"
         trend = "维持"
@@ -295,8 +282,7 @@ class RadarPushWorker:
             no_echo=self.settings.nc_value_no_echo,
             tz=self.settings.timezone,
         )
-        # 方向轨迹起点：用实况主威胁团（带 ET 过滤口径，威胁度=距市界近+强）的质心，
-        # 把移动方向锚定到"实况正在盯的同一个团"，避免外推内部独立选团导致方向跳到别的团。
+        # 方向轨迹起点用实况主威胁团质心，把移动方向锚定到实况正在盯的同一团
         current_centroid = None
         if det.clusters:
             cur = max(det.clusters, key=threat_score)
@@ -314,8 +300,7 @@ class RadarPushWorker:
         will_enter = ex.will_enter_city
         extrap_affected = ex.affected
 
-        # "雷达监测"段：无 ET 过滤的上游城市与本地区县（仅看强度+连片）。
-        # 上游城市/区县均不再附加 ET 顶高条件——ET 只用于推送门槛与强对流类型判别。
+        # "雷达监测"段：无 ET 过滤的上游城市与本地区县（仅看强度+连片）
         mon_out_buffer = bool((valid_strong_mon & masks.buffer_full & ~masks.city).any())
         mon_up_hits: list[tuple[str, int]] = []
         for cname, cmask in masks.upstream_cities:
@@ -334,10 +319,7 @@ class RadarPushWorker:
 
         now_ts = time.time()
 
-        # 风掣就绪门槛（与 Et/TreRef 同属"数据就绪"等待区，但置于此处——仅在已确认
-        # 有强回波、可能要推送时才等待，避免"无强回波本就不推"的时次被风掣拖住）。
-        # 关键：必须在任何去重决策（decide_approach/district/coverage）之前判断，
-        #   未就绪时 return False 才不会推进去重状态，保证下一轮干净重试。
+        # 风掣就绪门槛：须在任何去重决策之前判断，未就绪 return False 才不会推进去重状态
         rainfall_forecast_line, fengche_ready = self._build_fengche_line(observe_time)
         if not fengche_ready:
             log.info("风掣未就绪且未超时，本时次暂不推、下轮重试 at %s", rf.timestamp)
@@ -345,11 +327,8 @@ class RadarPushWorker:
 
         decisions = []
 
-        # 「市外逼近」推送须满足：外推判定会移入本市，或市内当前已有真对流强回波。
-        # 否则即"强回波在缓冲区内、市外，且外推显示后续不会移入"——文案口径为
-        # 「移动路径对我市无明显影响」，这类情况不应推送。
-        # 注意：此时不调用 decide_approach，避免里程碑/等级状态被提前推进，
-        #   以保证该团日后真正逼近入市时仍能正常触发首次/里程碑推送。
+        # 「市外逼近」推送须外推会入市、或市内已有真对流强回波；否则不调用
+        # decide_approach，避免里程碑/等级状态被提前推进、日后真逼近时漏掉首次推送。
         city_has_strong_now = bool((valid_strong & masks.city).any())
         approach_affects_city = will_enter or city_has_strong_now
 
@@ -368,13 +347,10 @@ class RadarPushWorker:
                 "approach 不推 at %s", rf.timestamp,
             )
 
-        # affected_now：文案口径（无 ET 过滤）——决定预报段列出哪些区县/乡镇。
-        # 推送决策（decide_district）单独用 ET 口径（valid_strong），二者解耦：
-        #   · 列入文案：区县内有"无 ET 强回波"即可（与雷达监测段一致）
-        #   · 触发推送：区县内有"ET≥7km 的真对流强回波"才计入 decisions
+        # affected_now（文案口径，无 ET 过滤）决定预报段列哪些区县/乡镇；
+        # 推送决策另用 ET 口径（valid_strong），二者解耦。
         affected_now: Dict[str, Set[str]] = {}
         for code, dmask in masks.districts.items():
-            # 文案口径：无 ET 过滤的区县内强回波格点
             strong_d_mon = valid_strong_mon & dmask
             if strong_d_mon.any():
                 tw: Set[str] = set()
@@ -383,9 +359,7 @@ class RadarPushWorker:
                         tw.add(tname)
                 affected_now[code] = tw
 
-            # 推送口径：ET 过滤后的区县内强回波，达标才参与去重/推送决策。
-            # 区县代表强度取"第 min_points 高的格点值"（防单点杂波触发推送），
-            # 而非区县内单点峰值。
+            # 推送口径：区县代表强度取第 min_points 高格点值（防单点杂波）
             strong_d = valid_strong & dmask
             if strong_d.any():
                 sub = refl_strong[strong_d]
@@ -410,33 +384,12 @@ class RadarPushWorker:
 
         will_enter_final = will_enter or bool(affected_now)
 
-        # 各区县乡镇（街道）总数：供"大部分乡镇"折叠与覆盖范围抑制（规则7/8）判定共用。
+        # 各区县乡镇（街道）总数：供"大部分乡镇"折叠展示用
         district_township_total: Dict[str, int] = {}
         for _tname, _tcode, _tmask in masks.townships:
             district_township_total[_tcode] = district_township_total.get(_tcode, 0) + 1
 
-        # 覆盖维度（decide_coverage）：仅当"会影响本市"时纳入。
-        # 注意：此处已确保 decisions 非空（前面强度/逼近/区县维度已命中要推），所以本帧
-        #   必推；覆盖维度只作为"额外推送理由来源 + 状态维护"，绝不再一票否决整条推送
-        #   ——避免出现"各区县仍≥45dBZ持续推、却因无新区县被覆盖抑制盖掉"的问题。
-        # decide_coverage 始终调用以维护其内部状态（pushed_codes/last_push_level/
-        #   full_coverage/last_seen_ts），否则全覆盖等判定会失准。
-        if will_enter_final:
-            affected_tw_counts = {
-                code: len([t for t in tws if t])
-                for code, tws in merged.items()
-                if any(t for t in tws)
-            }
-            cov_dec = self.dedup.decide_coverage(
-                affected_township_counts=affected_tw_counts,
-                district_township_total=district_township_total,
-                global_level=int(strongest.level_dbz),
-                now_ts=now_ts,
-            )
-            if cov_dec.should_push:
-                decisions.append(("coverage", cov_dec))
-
-        # 全局节流：距上次推送不足窗口期则本轮不推（去重等级状态已在上面更新，不丢失）。
+        # 全局节流：距上次推送不足窗口期则本轮不推（去重等级状态已更新，不丢失）
         if self.dedup.in_throttle_window(now_ts):
             wait_min = self.settings.thresholds.push_window_minutes
             log.info("命中节流窗口（%d 分钟内已推过），本轮不推 at %s", wait_min, rf.timestamp)
@@ -451,10 +404,8 @@ class RadarPushWorker:
         else:
             mon_upstream_for_text = []
 
-        # 预报段对流类型完全用实况 Z + 实况 ET 判别（不看外推 CR）：
-        #   · 团已在市内（主威胁团有格点落入市界）→ 用整个市内的实况 Z/ET
-        #   · 团尚未入市 → 用主威胁团（方向跟踪的同一团，带 ET 过滤口径）的实况 Z/ET
-        # Z 取"代表值（第 min_points 高格点）"防单点杂波；ET 取范围内最大（顶高无尖峰问题）。
+        # 预报段对流类型用实况 Z + 实况 ET 判别：团在市内用全市内、未入市用主威胁团；
+        # Z 取代表值（第 min_points 高格点）防单点杂波，ET 取范围内最大。
         cur_in_city = False
         if det.clusters:
             cur_in_city = bool(masks.city[cur.rows, cur.cols].any())
@@ -476,14 +427,11 @@ class RadarPushWorker:
             convective_cr = strongest.robust_dbz
             convective_et = city_et_max
 
-        # 实况提醒行：按观测时刻取地面站点实况（市内/上游侧最大小时雨强 + 阵风）。
-        # current_centroid 为实况主威胁团质心，供 direction=少动时按回波位置定上游侧。
-        # 与雷达推送解耦，失败/无达标只记日志、返回空串（模板层整行不渲染）。
+        # 实况提醒行：按观测时刻取地面站点实况（市内/上游侧最大小时雨强 + 阵风）
         realtime_line = self._build_realtime_line(
             observe_time, direction, current_centroid,
         )
 
-        # 风掣 AI 降水预报行已在去重决策前生成（见上方"风掣就绪门槛"），此处直接使用。
         template_text = build_alert_text(
             observe_time=observe_time,
             level_dbz=mon_level_dbz,
@@ -506,15 +454,17 @@ class RadarPushWorker:
             rainfall_forecast_line=rainfall_forecast_line,
         )
 
-        # 正文（雷达监测/趋势预测/乡镇/实况）一律使用模板原文，不再做整段 LLM 润色——
-        # AI 发挥仅限「风掣预报」行的"降水概况"短语（已在上游 build_rainfall_forecast_line
-        # 内生成并嵌入模板）。如需恢复整段润色，调用 self._maybe_polish(...) 即可。
+        # 正文用模板原文，不做整段 LLM 润色（如需恢复调用 self._maybe_polish）
         text = template_text
 
         reasons = "; ".join(
             f"{k}:{','.join(dec.reasons)}" for k, dec in decisions
         )
-        log.info("PUSH at %s reasons=[%s]\n%s", rf.timestamp, reasons, text)
+        release = f"放行:节流窗口({self.settings.thresholds.push_window_minutes}min)外"
+        log.info(
+            "PUSH at %s reasons=[%s] | %s\n%s",
+            rf.timestamp, reasons, release, text,
+        )
 
         png = None
         try:
@@ -542,9 +492,7 @@ class RadarPushWorker:
                 "text": text,
             }
 
-        # 同步把本次推送结果（雷达图 + 文案）上传到 FTP 目录。
-        # 与企业微信推送解耦：无论企业微信是否成功都尝试上传，且上传失败只记日志、
-        # 不影响主流程（不抛异常、不回滚去重状态）。
+        # 上传推送结果到 FTP，与企业微信解耦：失败只记日志、不影响主流程
         if self.ftp.enabled:
             base_name = f"radar_{observe_time.strftime('%Y%m%d_%H%M')}"
             try:
@@ -573,8 +521,7 @@ class RadarPushWorker:
         """生成「实况提醒」行。未启用/找不到文件/无达标实况/异常 → 返回空串。
 
         实况文件名时间为 UTC、记录过去 1 小时累计雨量；窗口由观测时刻对齐推出。
-        echo_centroid 为回波主威胁团质心 (lat, lon)，用于 direction=少动时按回波位置定上游侧。
-        与主推送解耦：任何异常只记日志、返回空串，模板层据此整行不渲染。
+        echo_centroid 为回波主威胁团质心 (lat, lon)，direction=少动时按回波位置定上游侧。
         """
         if self.obs_ds is None:
             return ""
@@ -643,17 +590,11 @@ class RadarPushWorker:
     def _build_fengche_line(self, observe_time: datetime) -> tuple[str, bool]:
         """生成「风掣预报」行，返回 (line, ready)。
 
-        ready=True  → 本时次风掣已"定稿"，可继续推送：
-            · line 非空：找到文件并产出文案；
-            · line 为空：放弃风掣（未启用 / 等待超时 / 解析异常），该行整行省略。
-        ready=False → 风掣文件尚未就绪且未超过等待时限：调用方应 return False，
-            本时次不推、下一轮重试（与外推/Et 的"待落盘"等待机制一致），
-            以待风掣文件落盘后产出完整文案。
+        ready=True：本时次风掣已定稿（line 非空为文案，line 为空表示放弃、整行省略）。
+        ready=False：文件未就绪且未超时，调用方应 return False、下一轮重试。
 
-        等待判定：距观测时刻已过 fc.wait_minutes 分钟仍未找到文件即视为超时放弃。
+        等待判定：距观测时刻已过 fc.wait_minutes 分钟仍未找到文件即超时放弃；
         wait_minutes=0 表示不等待（找不到即放弃，行省略）。
-
-        注：此处只生成确定性模板行；最终措辞润色统一交给全局 _maybe_polish 一次完成。
         """
         if self.fengche_ds is None:
             return "", True
@@ -698,23 +639,24 @@ class RadarPushWorker:
 
             start_hour = target_start.hour
             end_hour = (start_hour + 1) % 24
-            # 传入 LLM：仅在固定明细前插入一句"降水概况"定性短语（不含数值），
-            #   数值明细仍由代码原样拼接。风掣行不再交给全局 _maybe_polish 改写
-            #   （_maybe_polish 已约定保持风掣行原样），避免精心固定的明细被二次改动。
-            line, districts = build_rainfall_forecast_line(
+            # 传入 LLM：仅在固定明细前插入一句"降水概况"定性短语（不含数值），数值明细
+            # 由代码原样拼接。风掣行不交给 _maybe_polish 改写，避免固定明细被二次改动。
+            line, rain_districts, gust_districts = build_rainfall_forecast_line(
                 tp_grid=tp_grid,
                 masks=fc_masks,
                 start_hour=start_hour,
                 end_hour=end_hour,
                 llm=self.settings.llm if self.settings.llm.enabled else None,
+                gust_report_min_level=fc.gust_report_min_level,
             )
-            log.info("风掣预报行（lead=%dh, %d个区县有雨）：%s",
-                     found.lead_hour, len(districts), line)
+            log.info("风掣预报行（lead=%dh, %d个区县有雨, %d个区县达阵风门槛）：%s",
+                     found.lead_hour, len(rain_districts), len(gust_districts), line)
             self._record_fengche(
                 ok=True, target_span=span,
                 issue_time=found.issue_time.isoformat(),
                 lead_hour=found.lead_hour,
-                rain_districts=len(districts),
+                rain_districts=len(rain_districts),
+                gust_districts=len(gust_districts),
                 file_uri=self.fengche_ds.describe(found.relative_path),
                 line=line,
             )

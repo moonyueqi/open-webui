@@ -58,11 +58,10 @@ class SftpSettings:
 
 @dataclass(frozen=True)
 class FengcheSettings:
-    """风掣 AI 降水预报数据源（FTP）配置。
+    """风掣 AI 降水预报数据源配置。
 
-    风掣按整点逐小时起报，每份文件覆盖未来 1~24 小时逐时多要素（含 tp 逐小时降水）。
-    本服务在推送时按「逐小时为界」选定目标时段，统计苏州各区县内 tp 范围拼成「风掣预报」行。
-    数据源支持两种：local（部署服务器本地目录，现行方式）与 ftp（旧的独立 FTP 服务器）。
+    风掣按整点逐小时起报，文件覆盖未来 1~24 小时逐时多要素（含 tp 逐小时降水）；
+    数据源 local（本地目录）或 ftp（独立 FTP 服务器）。
     """
     enabled: bool
     # 数据源类型：local（部署服务器本地目录）或 ftp（独立 FTP 服务器）
@@ -82,19 +81,17 @@ class FengcheSettings:
     encoding: str
     # 「逐小时为界」的分界分钟数：观测分钟 <= 该值，目标时段取当前整点起；否则取下一整点起
     boundary_minute: int
-    # 风掣等待超时（分钟）：推送时若风掣文件尚未就绪，则该时次不推、下轮重试，直到
-    #   距观测时刻超过此分钟数仍未就绪才放弃（放弃后风掣行整行省略、不显示）。
-    #   设 0 表示不等待（找不到即放弃，行省略），与"纯解耦"行为一致。
+    # 风掣等待超时（分钟）：文件未就绪则该时次延后重试，超过此值仍未就绪才放弃；0 表示不等待
     wait_minutes: int
+    # 阵风上报门槛（蒲福风级）：区县最大阵风 >= 此级才在「最大阵风…」段列出，避免罗列弱风
+    gust_report_min_level: int
 
 
 @dataclass(frozen=True)
 class ObsSettings:
     """地面站点实况数据源配置（小时雨强 + 阵风的 xlsx 快照）。
 
-    实况文件为某一时刻的全省站点快照，文件名时间戳为 UTC，「小时降水量」记录该时刻
-    过去 1 小时累计雨量。本服务在推送时按观测时刻对齐出实况窗口，从对应文件里取
-    苏州市内/上游侧的最大小时雨强与最大阵风，拼成「实况提醒」行。
+    实况文件为某一时刻的全省站点快照，文件名时间戳为 UTC，「小时降水量」为过去 1 小时累计雨量。
     """
     enabled: bool
     # 数据源类型：local（开发/测试本地目录）或 sftp（生产，与雷达同机）
@@ -107,7 +104,7 @@ class ObsSettings:
     # 实况逐文件时间间隔（分钟）与回退查找上限（分钟）
     step_minutes: int
     max_lookback_minutes: int
-    # 阵风用列关键字（覆盖默认优先级），空则用 obs_reader 默认（最大阵风风速优先）
+    # 风用列关键字（覆盖默认优先级），空则用 obs_reader 默认（最大瞬时风速优先）
     gust_column: str
     # 触发「实况提醒」行的门槛
     rain_threshold_mm: float
@@ -147,7 +144,6 @@ class Thresholds:
     )
     buffer_km: float = 50.0
     push_window_minutes: int = 12   # 全局节流窗口：该时间内最多推送 1 次
-    full_coverage_ratio: float = 0.7  # 规则7：每区县受影响乡镇占比≥此值即视为"大部分乡镇"
 
 
 @dataclass(frozen=True)
@@ -218,7 +214,6 @@ def load_settings() -> Settings:
         boundary_km_milestones=_floats("BOUNDARY_KM_MILESTONES", [25.0, 10.0, 5.0, 0.0]),
         buffer_km=_float("BUFFER_KM", 50.0),
         push_window_minutes=_int("PUSH_WINDOW_MIN", 12),
-        full_coverage_ratio=_float("FULL_COVERAGE_RATIO", 0.7),
     )
 
     ftp = FtpSettings(
@@ -252,18 +247,19 @@ def load_settings() -> Settings:
         encoding=_env("FENGCHE_FTP_ENCODING", "utf-8") or "utf-8",
         boundary_minute=_int("FENGCHE_BOUNDARY_MINUTE", 30),
         wait_minutes=_int("FENGCHE_WAIT_MINUTES", 15),
+        gust_report_min_level=_int("FENGCHE_GUST_REPORT_MIN_LEVEL", 6),
     )
 
     obs = ObsSettings(
         enabled=_bool("OBS_ENABLED", False),
         # 实况数据在部署服务器本地（非 FTP），默认 local。
         source_kind=(_env("OBS_SOURCE", "local") or "local").lower(),
-        # 生产根目录形如 /bigdata/data/aws/raw，目录按 UTC 年/月/日 分层。
-        local_base_dir=_env("OBS_LOCAL_BASE_DIR", str(BASE_DIR / "data_samples" / "raw"))
-        or str(BASE_DIR / "data_samples" / "raw"),
-        path_template=_env("OBS_PATH_TEMPLATE", "{Y}/{m}/{d}/SURF_GUST1MIN_{ymdHM}.xlsx")
-        or "{Y}/{m}/{d}/SURF_GUST1MIN_{ymdHM}.xlsx",
-        half_hour_boundary=_bool("OBS_HALF_HOUR_BOUNDARY", True),
+        # 生产根目录形如 /bigdata/data/aws/processed，目录按 UTC 年/月/日 分层。
+        local_base_dir=_env("OBS_LOCAL_BASE_DIR", str(BASE_DIR / "data_samples" / "processed"))
+        or str(BASE_DIR / "data_samples" / "processed"),
+        path_template=_env("OBS_PATH_TEMPLATE", "{Y}/{m}/{d}/PROCESSED_{ymdHM}.xlsx")
+        or "{Y}/{m}/{d}/PROCESSED_{ymdHM}.xlsx",
+        half_hour_boundary=_bool("OBS_HALF_HOUR_BOUNDARY", False),
         step_minutes=_int("OBS_STEP_MINUTES", 10),
         max_lookback_minutes=_int("OBS_MAX_LOOKBACK_MINUTES", 60),
         gust_column=_env("OBS_GUST_COLUMN", "") or "",
