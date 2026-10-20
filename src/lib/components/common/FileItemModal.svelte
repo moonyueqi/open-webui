@@ -325,7 +325,11 @@
 										)}
 							>
 								<div class="flex items-center gap-1.5 text-xs">
-									{$i18n.t('Read Entire Document')}
+									{#if enableFullContent}
+										{$i18n.t('Using Entire Document')}
+									{:else}
+										{$i18n.t('Using Focused Retrieval')}
+									{/if}
 									<Switch
 										bind:state={enableFullContent}
 										on:change={(e) => {
