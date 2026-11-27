@@ -92,6 +92,59 @@ def test_malformed_rules_are_still_rejected(schedule, rule):
         schedule.validate_rrule(rule)
 
 
+def _finishes(fn, *args, **kwargs):
+    """Run fn on a daemon thread so an endless loop fails the test instead of hanging it."""
+    import threading
+
+    outcome = {}
+
+    def target():
+        try:
+            outcome["result"] = fn(*args, **kwargs)
+        except Exception as e:
+            outcome["error"] = e
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive(), "evaluating the rule never finished"
+    return outcome
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=HOURLY;INTERVAL=0",
+        "FREQ=MINUTELY;INTERVAL=0;BYDAY=MO",
+        "FREQ=DAILY;INTERVAL=0",
+        "RRULE:FREQ=WEEKLY;INTERVAL=0;BYDAY=MO",
+        "DTSTART:20300101T090000\nRRULE:FREQ=DAILY;INTERVAL=0",
+    ],
+)
+def test_zero_interval_is_rejected_instead_of_looping_forever(schedule, rule):
+    outcome = _finishes(schedule.validate_rrule, rule)
+
+    assert isinstance(outcome.get("error"), ValueError)
+    assert "INTERVAL must be a positive integer" in str(outcome["error"])
+
+
+def test_calendar_does_not_expand_an_event_with_a_zero_interval(schedule):
+    from open_webui.utils.calendar import expand_recurring_event
+
+    day_ns = 86400 * 1_000_000_000
+    start_ns = time.time_ns()
+    event = {
+        "id": "event-1",
+        "start_at": start_ns,
+        "end_at": start_ns + 3600 * 1_000_000_000,
+        "rrule": "FREQ=DAILY;INTERVAL=0",
+    }
+
+    outcome = _finishes(expand_recurring_event, event, start_ns, start_ns + 7 * day_ns)
+
+    assert outcome["result"] == [event]
+
+
 @pytest.mark.parametrize("tz", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
 @pytest.mark.parametrize("rule", ["FREQ=HOURLY", "FREQ=HOURLY;BYMINUTE=0"])
 def test_preview_starts_from_now_on_the_users_clock(schedule, tz, rule):

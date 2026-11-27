@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from open_webui.utils.automations import _parse_rule
+from open_webui.utils.automations import require_positive_interval
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ def expand_recurring_event(
 
     try:
         # Parse with dtstart near the range so we never iterate from epoch
-        rule = rrulestr(rrule_str, dtstart=scan_start, ignoretz=True)
+        rule = require_positive_interval(rrulestr(rrule_str, dtstart=scan_start, ignoretz=True))
     except Exception:
         log.warning(f'Failed to parse RRULE for event {event_dict.get("id")}: {rrule_str}')
         return [event_dict]

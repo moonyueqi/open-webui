@@ -18,7 +18,7 @@ from typing import Optional
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from dateutil.rrule import rrulestr
+from dateutil.rrule import rruleset, rrulestr
 from fastapi import Request
 from starlette.datastructures import Headers
 
@@ -76,7 +76,7 @@ def _parse_rule(s: str, now: Optional[datetime] = None):
     unit = _FAST_INTERVAL_UNITS.get(freq)
 
     if unit is None:
-        return rrulestr(s, ignoretz=True)
+        return require_positive_interval(rrulestr(s, ignoretz=True))
 
     dtstart = _INTERVAL_EPOCH
     # COUNT is counted from DTSTART, so a rule using it keeps the epoch anchor
@@ -91,7 +91,19 @@ def _parse_rule(s: str, now: Optional[datetime] = None):
             step = timedelta(**{unit: interval})
             dtstart = _INTERVAL_EPOCH + ((anchor - _INTERVAL_EPOCH) // step) * step
 
-    return rrulestr(s, dtstart=dtstart, ignoretz=True)
+    return require_positive_interval(rrulestr(s, dtstart=dtstart, ignoretz=True))
+
+
+def require_positive_interval(parsed):
+    """Reject INTERVAL=0 (or negative) before anything iterates the rule.
+
+    dateutil accepts such a rule but never advances past its first occurrence,
+    so asking it for the next one loops forever and takes the server with it.
+    """
+    rules = parsed._rrule if isinstance(parsed, rruleset) else [parsed]
+    if any(rule._interval < 1 for rule in rules):
+        raise ValueError('INTERVAL must be a positive integer')
+    return parsed
 
 
 def validate_rrule(s: str, tz: str = None) -> None:
