@@ -244,6 +244,9 @@ def _build_request(app) -> Request:
     # Ensure request.state is initialized with required attributes
     request.state.token = None
     request.state.enable_api_keys = False
+    # Have chat_completion return only once the reply is finished, so the run
+    # can be recorded with its real outcome.
+    request.state.await_completion = True
     return request
 
 
@@ -372,7 +375,11 @@ async def execute_automation(app, automation: AutomationModel) -> None:
     Creates a real chat, then calls chat_completion exactly like the frontend:
     session_id + chat_id + message_id → async task → pipeline handles everything
     (filters, model params, knowledge/RAG, tools, DB saves, webhooks).
+
+    Unlike the frontend it waits for the reply to finish, so the run is
+    recorded as a success only if the reply was actually produced.
     """
+    chat_id = None
     try:
         user = Users.get_user_by_id(automation.user_id)
         if not user:
@@ -429,6 +436,8 @@ async def execute_automation(app, automation: AutomationModel) -> None:
         if not chat:
             _record_run(automation.id, 'error', error='Failed to create chat')
             return
+
+        chat_id = chat.id
 
         # Notify frontend to refresh chat list
         from open_webui.socket.main import sio
@@ -519,7 +528,50 @@ async def execute_automation(app, automation: AutomationModel) -> None:
         request = _build_request(app)
         await app.state.CHAT_COMPLETION_HANDLER(request, form_data, user=user)
 
-        # Notify user
+        # The pipeline reports a failed reply by writing the error onto the
+        # message rather than raising, so read it back before calling it a success.
+        reply = Chats.get_message_by_id_and_message_id(chat.id, assistant_msg_id)
+        if not reply:
+            raise ValueError('Automation reply no longer exists')
+        reply_error = reply.get('error')
+        if reply_error:
+            detail = reply_error.get('content') if isinstance(reply_error, dict) else reply_error
+            raise ValueError(str(detail))
+
+        await _finish_run(automation, 'success', chat_id=chat_id)
+
+    except asyncio.CancelledError:
+        log.warning(f'Automation {automation.id} was stopped before its reply finished')
+        await _finish_run(automation, 'error', chat_id=chat_id, error='Automation run was stopped')
+        # A stop requested from the chat only cancels the reply; a cancellation
+        # of this task itself (e.g. shutdown) has to keep propagating.
+        current = asyncio.current_task()
+        if current and current.cancelling():
+            raise
+    except Exception as e:
+        log.exception(f'Automation {automation.id} failed')
+        await _finish_run(automation, 'error', chat_id=chat_id, error=str(e)[:4000])
+
+
+####################
+# Internals
+####################
+
+
+async def _finish_run(
+    automation: AutomationModel,
+    status: str,
+    chat_id: str = None,
+    error: str = None,
+) -> None:
+    """Record the run, then tell the owner's open pages about it.
+
+    The record is written first because the pages react to the event by
+    re-reading the latest run.
+    """
+    _record_run(automation.id, status, chat_id=chat_id, error=error)
+
+    try:
         from open_webui.socket.main import sio
 
         await sio.emit(
@@ -527,22 +579,13 @@ async def execute_automation(app, automation: AutomationModel) -> None:
             {
                 'automation_id': automation.id,
                 'name': automation.name,
-                'chat_id': chat.id,
-                'status': 'success',
+                'chat_id': chat_id,
+                'status': status,
             },
             room=f'user:{automation.user_id}',
         )
-
-        _record_run(automation.id, 'success', chat_id=chat.id)
-
-    except Exception as e:
-        log.exception(f'Automation {automation.id} failed')
-        _record_run(automation.id, 'error', error=str(e)[:4000])
-
-
-####################
-# Internals
-####################
+    except Exception:
+        log.debug(f'Failed to notify about automation {automation.id}', exc_info=True)
 
 
 def _record_run(

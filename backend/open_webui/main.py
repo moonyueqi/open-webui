@@ -1983,11 +1983,16 @@ async def chat_completion(
         and metadata.get("message_id")
     ):
         # Asynchronous Chat Processing (chat:active true is emitted at process_chat entry)
-        task_id, _ = await create_task(
+        task_id, task = await create_task(
             request.app.state.redis,
             process_chat(request, form_data, user, metadata, model),
             id=metadata["chat_id"],
         )
+        # Automation runs must finish before their caller records the outcome.
+        # The run stays a registered task, so it can still be stopped from the
+        # chat; stopping it surfaces here as CancelledError.
+        if getattr(request.state, "await_completion", False) is True:
+            await task
         return {"status": True, "task_id": task_id}
     else:
         return await process_chat(request, form_data, user, metadata, model)
