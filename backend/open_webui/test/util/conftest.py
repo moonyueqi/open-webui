@@ -77,14 +77,22 @@ def fake_chat_pipeline(webui_main, monkeypatch):
 
     Everything around it — `chat_completion`, its dispatch and `process_chat` —
     stays real, so tests exercise how callers wait for a reply to be finished.
-    Mutate the returned dict to change the reply, the delay or to force a failure.
+    Mutate the returned dict to change the reply, the delay or to force a failure;
+    `requests` collects the request each run was made with.
     """
     from open_webui.models.chats import Chats
 
     main = webui_main
-    state = {"reply": "FAKE REPLY", "delay": 0.3, "raise": None, "calls": 0}
+    state = {
+        "reply": "FAKE REPLY",
+        "delay": 0.3,
+        "raise": None,
+        "calls": 0,
+        "requests": [],
+    }
 
     async def fake_process_chat_payload(request, form_data, user, metadata, model):
+        state["requests"].append(request)
         return form_data, metadata, []
 
     async def fake_chat_completion_handler(request, form_data, user):

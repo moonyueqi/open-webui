@@ -20,18 +20,21 @@ from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rruleset, rrulestr
 from fastapi import Request
+from fastapi.security import HTTPAuthorizationCredentials
 from starlette.datastructures import Headers
 
 from open_webui.models.automations import Automations, AutomationRuns, AutomationModel
 from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.users import Users
 from open_webui.utils.access_control import has_permission
+from open_webui.utils.auth import create_token
 from open_webui.utils.task import prompt_template
 from open_webui.internal.db import get_db
 
 log = logging.getLogger(__name__)
 
 AUTOMATION_POLL_INTERVAL = int(os.getenv('AUTOMATION_POLL_INTERVAL', '10'))
+AUTOMATION_TOKEN_LIFETIME = timedelta(hours=1)
 
 
 ####################
@@ -293,11 +296,15 @@ async def stop_running_automations(timeout: float = 5.0) -> None:
 ####################
 
 
-def _build_request(app) -> Request:
+def _build_request(app, token: Optional[str] = None) -> Request:
     """Build a minimal ASGI Request for chat_completion.
 
     Mirrors the mock-request pattern used in main.py lifespan
     (model pre-fetch, tool server init) for consistency.
+
+    ``token`` stands in for the session token a browser request would carry:
+    model connections and tool servers set to forward the user's session read
+    it from ``request.state.token``.
     """
     scope = {
         'type': 'http',
@@ -313,7 +320,9 @@ def _build_request(app) -> Request:
     }
     request = Request(scope)
     # Ensure request.state is initialized with required attributes
-    request.state.token = None
+    request.state.token = (
+        HTTPAuthorizationCredentials(scheme='Bearer', credentials=token) if token else None
+    )
     request.state.enable_api_keys = False
     # Have chat_completion return only once the reply is finished, so the run
     # can be recorded with its real outcome.
@@ -606,7 +615,13 @@ async def execute_automation(app, automation: AutomationModel) -> None:
 
         # Call the full chat completion pipeline (same as POST /api/chat/completions).
         # The handler reference is stored on app.state to avoid circular imports.
-        request = _build_request(app)
+        # There is no browser session behind a scheduled run, so it gets a
+        # token of its own, valid only for about as long as a run can last.
+        token = create_token(
+            data={'id': user.id, 'typ': 'automation'},
+            expires_delta=AUTOMATION_TOKEN_LIFETIME,
+        )
+        request = _build_request(app, token=token)
         await app.state.CHAT_COMPLETION_HANDLER(request, form_data, user=user)
 
         # The pipeline reports a failed reply by writing the error onto the

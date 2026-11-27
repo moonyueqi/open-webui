@@ -57,6 +57,9 @@ def _build_request(source: Request) -> Request:
 
     `state.internal` marks the request as agent-driven: it strips memory-mutating
     tools and blocks a sub-agent from delegating again.
+
+    The sub-agent acts with its parent's credentials, so model connections and
+    tool servers set to forward the user's session keep working inside it.
     """
     scope = {
         "type": "http",
@@ -71,7 +74,7 @@ def _build_request(source: Request) -> Request:
         "app": source.app,
     }
     request = Request(scope)
-    request.state.token = None
+    request.state.token = getattr(source.state, "token", None)
     request.state.enable_api_keys = False
     request.state.internal = True
     return request

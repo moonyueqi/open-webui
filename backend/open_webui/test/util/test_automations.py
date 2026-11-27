@@ -70,6 +70,27 @@ def test_failed_reply_is_recorded_as_an_error(
     assert reply["error"]["content"] == "upstream model unavailable"
 
 
+def test_run_carries_a_short_lived_token_for_its_owner(
+    webui_main, make_user, fake_chat_pipeline
+):
+    """Connections set to forward the user's session read it from request.state.token."""
+    import time
+
+    from open_webui.utils.auth import decode_token
+
+    owner = make_user("admin")
+    automation = _make_automation(owner)
+
+    run, _ = _execute(webui_main, automation)
+
+    assert run.status == "success"
+    (request,) = fake_chat_pipeline["requests"]
+    assert request.state.token.scheme == "Bearer"
+    claims = decode_token(request.state.token.credentials)
+    assert claims["id"] == owner.id
+    assert 0 < claims["exp"] - time.time() <= 3600
+
+
 def _set_automations_permission(main, monkeypatch, allowed: bool) -> None:
     import copy
 

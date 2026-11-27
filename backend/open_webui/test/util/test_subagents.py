@@ -19,14 +19,14 @@ def _parent_request(app) -> Request:
     )
 
 
-def _delegate(main, user, task="Summarise the report"):
+def _delegate(main, user, task="Summarise the report", parent_request=None):
     from open_webui.utils import subagents
 
     return asyncio.run(
         subagents.delegate(
             task,
             "",
-            request=_parent_request(main.app),
+            request=parent_request or _parent_request(main.app),
             user_data=user.model_dump(),
             metadata={"model": {"id": "test-model"}, "session_id": "parent-session"},
             parent_chat_id="parent-chat",
@@ -45,6 +45,33 @@ def test_delegate_waits_for_the_subagent_reply(
 
     assert result == "The report covers three topics."
     assert fake_chat_pipeline["calls"] == 1
+
+
+def test_subagent_runs_with_its_parents_credentials(
+    webui_main, make_user, fake_chat_pipeline
+):
+    """Connections set to forward the user's session read it from request.state.token."""
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    parent_request = _parent_request(webui_main.app)
+    parent_request.state.token = HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials="parent-session-token"
+    )
+
+    _delegate(webui_main, make_user("admin"), parent_request=parent_request)
+
+    (child_request,) = fake_chat_pipeline["requests"]
+    assert child_request is not parent_request
+    assert child_request.state.token.credentials == "parent-session-token"
+
+
+def test_subagent_of_a_request_without_credentials_has_none(
+    webui_main, make_user, fake_chat_pipeline
+):
+    _delegate(webui_main, make_user("admin"))
+
+    (child_request,) = fake_chat_pipeline["requests"]
+    assert child_request.state.token is None
 
 
 def test_ordinary_chat_requests_still_run_in_the_background(
