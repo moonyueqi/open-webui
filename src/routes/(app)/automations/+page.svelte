@@ -24,6 +24,7 @@
 	import Search from '$lib/components/icons/Search.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
+	import DocumentDuplicate from '$lib/components/icons/DocumentDuplicate.svelte';
 	import Select from '$lib/components/automations/_Select.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
@@ -36,6 +37,7 @@
 	let loading = false;
 
 	let showCreateModal = false;
+	let cloneFrom: AutomationResponse | null = null;
 
 	let showDeleteConfirm = false;
 	let deleteTarget: AutomationResponse | null = null;
@@ -104,6 +106,18 @@
 		page = 1;
 		getAutomationList();
 	};
+
+	const cloneHandler = (automation: AutomationResponse) => {
+		cloneFrom = {
+			...automation,
+			name: `${automation.name} (${$i18n.t('Clone')})`
+		};
+		showCreateModal = true;
+	};
+
+	$: if (!showCreateModal) {
+		cloneFrom = null;
+	}
 
 	const formatTime = (hour: number, minute: number): string => {
 		return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
@@ -290,6 +304,7 @@
 <AutomationModal
 	bind:show={showCreateModal}
 	automation={null}
+	{cloneFrom}
 	on:save={(e) => {
 		getAutomationList();
 		if (e.detail?.id) {
@@ -355,6 +370,7 @@
 							<button
 								class="px-3 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 dark:bg-gray-800 dark:hover:bg-gray-700 dark:text-gray-200 transition font-medium text-sm flex items-center gap-1.5 border border-gray-200/60 dark:border-gray-700/60"
 								on:click={() => {
+									cloneFrom = null;
 									showCreateModal = true;
 								}}
 							>
@@ -529,6 +545,19 @@
 									</div>
 
 									<div class="flex flex-row gap-0.5 self-center shrink-0">
+										<Tooltip content={$i18n.t('Clone')}>
+											<button
+												class="self-center w-fit text-sm p-1.5 text-gray-500 hover:text-gray-800 dark:text-gray-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 rounded-xl"
+												type="button"
+												aria-label={$i18n.t('Clone')}
+												on:click|preventDefault|stopPropagation={() => {
+													cloneHandler(automation);
+												}}
+											>
+												<DocumentDuplicate className="size-4" strokeWidth="2" />
+											</button>
+										</Tooltip>
+
 										<Tooltip content={$i18n.t('Delete')}>
 											<button
 												class="self-center w-fit text-sm p-1.5 text-gray-500 hover:text-red-600 dark:text-gray-300 dark:hover:text-red-400 hover:bg-black/5 dark:hover:bg-white/5 rounded-xl"

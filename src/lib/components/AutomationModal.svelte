@@ -27,6 +27,8 @@
 
 	export let show = false;
 	export let automation: AutomationResponse | null = null;
+	/** Prefills the create form; used by "Clone" on the automations list. */
+	export let cloneFrom: AutomationResponse | null = null;
 
 	let name = '';
 	let prompt = '';
@@ -215,6 +217,18 @@
 			is_active = automation.is_active;
 			if (scheduleDropdown) {
 				scheduleDropdown.parseRrule(automation.data.rrule);
+			}
+		} else if (cloneFrom) {
+			name = cloneFrom.name;
+			prompt = cloneFrom.data.prompt;
+			model_id = cloneFrom.data.model_id;
+			tool_ids = [...(cloneFrom.data.tool_ids ?? [])];
+			skill_ids = [...(cloneFrom.data.skill_ids ?? [])];
+			deep_thinking = cloneFrom.data.deep_thinking ?? false;
+			// A clone is a new automation: start it enabled even if the source was paused.
+			is_active = true;
+			if (scheduleDropdown) {
+				scheduleDropdown.parseRrule(cloneFrom.data.rrule);
 			}
 		} else {
 			name = '';
