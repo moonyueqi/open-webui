@@ -23,7 +23,7 @@ from open_webui.models.groups import Groups
 from open_webui.models.users import UserModel
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.access_control import has_permission, filter_allowed_access_grants
-from open_webui.utils.calendar import expand_recurring_event
+from open_webui.utils.calendar import expand_recurring_event, validate_event_rrule
 from open_webui.constants import ERROR_MESSAGES
 
 log = logging.getLogger(__name__)
@@ -76,6 +76,14 @@ async def _check_calendar_access(calendar_id: str, user: UserModel, permission: 
     ):
         return cal
     raise HTTPException(status_code=403, detail='Access denied')
+
+
+def _check_event_rrule(rrule: Optional[str]) -> None:
+    """Refuse a repeat rule the calendar cannot show (400 with the reason)."""
+    try:
+        validate_event_rrule(rrule)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 ####################
@@ -196,6 +204,10 @@ async def get_events(
                 rrule_str = auto.data.get('rrule', '') if auto.data else ''
                 if not rrule_str:
                     continue
+                # No next run means the schedule is used up: nothing lies ahead
+                # to show, and there is no start to anchor the expansion on.
+                if not auto.next_run_at:
+                    continue
 
                 virtual = {
                     'id': f'auto_{auto.id}',
@@ -203,7 +215,7 @@ async def get_events(
                     'user_id': user.id,
                     'title': auto.name,
                     'description': auto.data.get('prompt', '') if auto.data else '',
-                    'start_at': auto.next_run_at or 0,
+                    'start_at': auto.next_run_at,
                     'end_at': None,
                     'all_day': False,
                     'rrule': rrule_str,
@@ -264,6 +276,7 @@ async def get_events(
 async def create_event(request: Request, form_data: CalendarEventForm, user: UserModel = Depends(get_verified_user)):
     await check_calendar_permission(request, user)
     await _check_calendar_access(form_data.calendar_id, user, 'write')
+    _check_event_rrule(form_data.rrule)
     return await CalendarEvents.insert_new_event(user.id, form_data)
 
 
@@ -301,6 +314,7 @@ async def update_event(
         raise HTTPException(status_code=404, detail='Event not found')
 
     await _check_calendar_access(event.calendar_id, user, 'write')
+    _check_event_rrule(form_data.rrule)
 
     updated = await CalendarEvents.update_event_by_id(event_id, form_data)
     if not updated:

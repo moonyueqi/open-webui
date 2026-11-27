@@ -34,9 +34,39 @@
 	let allDay = false;
 	let location = '';
 	let alertMinutes: number = 10;
+	let repeatFrequency = '';
+	// A rule this editor has no option for (set through the API). It is kept
+	// as is unless another option is picked.
+	let customRrule: string | null = null;
 	let loading = false;
 	let showDeleteConfirmDialog = false;
 
+	const CUSTOM_REPEAT = 'custom';
+
+	const REPEAT_RRULE_MAP: Record<string, string> = {
+		daily: 'FREQ=DAILY',
+		weekdays: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+		weekly: 'FREQ=WEEKLY',
+		monthly: 'FREQ=MONTHLY',
+		yearly: 'FREQ=YEARLY'
+	};
+
+	function getRepeatRrule(): string | null {
+		if (repeatFrequency === CUSTOM_REPEAT) return customRrule;
+		return REPEAT_RRULE_MAP[repeatFrequency] ?? null;
+	}
+
+	function parseRepeatFromRrule(rrule: string | null | undefined): string {
+		if (!rrule) return '';
+		const normalized = rrule
+			.toUpperCase()
+			.replace(/\s/g, '')
+			.replace(/^RRULE:/, '');
+		for (const [key, value] of Object.entries(REPEAT_RRULE_MAP)) {
+			if (normalized === value) return key;
+		}
+		return CUSTOM_REPEAT;
+	}
 
 	const NS = 1_000_000;
 
@@ -74,6 +104,8 @@
 			allDay = event.all_day;
 			location = event.location || '';
 			alertMinutes = event.meta?.alert_minutes ?? 10;
+			repeatFrequency = parseRepeatFromRrule(event.rrule);
+			customRrule = repeatFrequency === CUSTOM_REPEAT ? event.rrule : null;
 		} else {
 			title = '';
 			description = '';
@@ -102,6 +134,8 @@
 			allDay = false;
 			location = '';
 			alertMinutes = 10;
+			repeatFrequency = '';
+			customRrule = null;
 		}
 	}
 
@@ -146,6 +180,18 @@
 		{ value: 60, label: $i18n.t('1 hour before') }
 	];
 
+	$: repeatItems = [
+		{ value: '', label: $i18n.t('No Repeat') },
+		{ value: 'daily', label: $i18n.t('Daily') },
+		{ value: 'weekdays', label: $i18n.t('Monday – Friday') },
+		{ value: 'weekly', label: $i18n.t('Weekly') },
+		{ value: 'monthly', label: $i18n.t('Monthly') },
+		{ value: 'yearly', label: $i18n.t('Yearly') },
+		...(customRrule ? [{ value: CUSTOM_REPEAT, label: $i18n.t('Custom') }] : [])
+	];
+
+	$: isRecurring = !!event?.rrule;
+
 	const submitHandler = async () => {
 		if (!title.trim()) {
 			toast.error($i18n.t('Title is required'));
@@ -171,6 +217,8 @@
 					start_at: startNs,
 					end_at: endNs,
 					all_day: allDay,
+					// null, not undefined: "No Repeat" has to clear a rule that was set.
+					rrule: getRepeatRrule(),
 					location: location.trim() || undefined,
 					meta: { alert_minutes: alertMinutes }
 				});
@@ -187,6 +235,7 @@
 					start_at: startNs,
 					end_at: endNs,
 					all_day: allDay,
+					rrule: getRepeatRrule() ?? undefined,
 					location: location.trim() || undefined,
 					meta: { alert_minutes: alertMinutes }
 				};
@@ -388,6 +437,46 @@
 				</div>
 			</div>
 
+			<!-- 重复 -->
+			<div class="flex items-start gap-3">
+				<div class="w-20 text-sm font-medium text-gray-600 dark:text-gray-300 shrink-0 pt-2">
+					{$i18n.t('Repeat')}
+				</div>
+				<div class="flex-1 min-w-0">
+					<Select
+						value={repeatFrequency}
+						items={repeatItems}
+						onChange={(v) => (repeatFrequency = v)}
+						triggerClass="w-full flex items-center justify-between gap-2 text-sm bg-gray-50 dark:bg-gray-850/60 hover:bg-gray-100 dark:hover:bg-gray-800 px-3 py-2 rounded-xl border border-transparent text-gray-800 dark:text-gray-200 transition disabled:cursor-not-allowed disabled:opacity-60"
+						itemClass="flex w-full gap-2 items-center text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
+						align="start"
+					>
+						<svelte:fragment slot="trigger" let:selectedLabel let:open>
+							<span class="truncate text-left flex-1">{selectedLabel}</span>
+							<svg
+								xmlns="http://www.w3.org/2000/svg"
+								viewBox="0 0 20 20"
+								fill="currentColor"
+								class="size-4 text-gray-400 shrink-0 transition-transform {open
+									? 'rotate-180'
+									: ''}"
+							>
+								<path
+									fill-rule="evenodd"
+									d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.06l3.71-3.83a.75.75 0 1 1 1.08 1.04l-4.25 4.39a.75.75 0 0 1-1.08 0L5.21 8.27a.75.75 0 0 1 .02-1.06Z"
+									clip-rule="evenodd"
+								/>
+							</svg>
+						</svelte:fragment>
+					</Select>
+					{#if isRecurring && !readOnly}
+						<div class="mt-1.5 px-1 text-xs text-gray-500 dark:text-gray-400">
+							{$i18n.t('Changes apply to every occurrence of this task.')}
+						</div>
+					{/if}
+				</div>
+			</div>
+
 			<!-- 地点 -->
 			<div class="flex items-center gap-3">
 				<div class="w-20 text-sm font-medium text-gray-600 dark:text-gray-300 shrink-0">
@@ -503,6 +592,10 @@
 <DeleteConfirmDialog
 	bind:show={showDeleteConfirmDialog}
 	title={$i18n.t('Delete Task')}
-	message={$i18n.t('This action cannot be undone. Do you wish to continue?')}
+	message={isRecurring
+		? $i18n.t(
+				'This task repeats. Deleting it removes every occurrence, and this cannot be undone. Do you wish to continue?'
+			)
+		: $i18n.t('This action cannot be undone. Do you wish to continue?')}
 	on:confirm={deleteHandler}
 />

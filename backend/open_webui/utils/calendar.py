@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from dateutil.rrule import DAILY, rruleset, rrulestr
+
 from open_webui.utils.automations import require_positive_interval
 
 log = logging.getLogger(__name__)
@@ -34,52 +36,102 @@ def expand_recurring_event(
     Takes an event dict (from CalendarEventModel.model_dump()) and produces
     one dict per occurrence, with adjusted start_at / end_at.
     """
-    from dateutil.rrule import rrulestr
-
     rrule_str = event_dict.get('rrule')
     if not rrule_str:
         return [event_dict]
 
-    range_start_dt = datetime.fromtimestamp(range_start_ns / 1_000_000_000)
-    range_end_dt = datetime.fromtimestamp(range_end_ns / 1_000_000_000)
-    scan_start = range_start_dt - timedelta(days=1)
+    # The rule is evaluated on the viewer's wall clock: "every Monday at 9:00"
+    # means 9:00 where they are, whatever timezone the server runs in.
+    zone = _zone(tz)
+
+    def to_local(timestamp_ns: int) -> datetime:
+        return datetime.fromtimestamp(timestamp_ns / 1_000_000_000, tz=zone).replace(tzinfo=None)
+
+    def to_ns(local: datetime) -> int:
+        return int((local.replace(tzinfo=zone) if zone else local).timestamp() * 1_000_000_000)
+
+    original_start_ns = event_dict['start_at']
 
     try:
-        # Parse with dtstart near the range so we never iterate from epoch
-        rule = require_positive_interval(rrulestr(rrule_str, dtstart=scan_start, ignoretz=True))
+        # Anchored on the event's own start: that is what fixes which weekday
+        # a weekly event falls on, or which day of the month a monthly one does.
+        rule = require_positive_interval(rrulestr(rrule_str, dtstart=to_local(original_start_ns), ignoretz=True))
     except Exception:
         log.warning(f'Failed to parse RRULE for event {event_dict.get("id")}: {rrule_str}')
         return [event_dict]
 
-    original_start_ns = event_dict['start_at']
     original_end_ns = event_dict.get('end_at')
     duration_ns = (original_end_ns - original_start_ns) if original_end_ns else None
 
+    range_end = to_local(range_end_ns)
+    # Look back by the event's length so an occurrence that began before the
+    # range but is still running at its start is included.
+    event_length = timedelta(microseconds=max(duration_ns or 0, 0) // 1000)
+    scan_start = to_local(range_start_ns) - timedelta(days=1) - event_length
+
     instances = []
-    dt = rule.after(scan_start, inc=True)
+    # One pass over the rule. Asking for "the next after X" again and again
+    # restarts from the event's start every time.
+    for occurrence in rule.xafter(scan_start, inc=True):
+        if occurrence >= range_end:
+            break
 
-    while dt and dt < range_end_dt and len(instances) < max_instances:
-        if tz:
-            try:
-                dt_tz = dt.replace(tzinfo=ZoneInfo(tz))
-                instance_start_ns = int(dt_tz.timestamp() * 1_000_000_000)
-            except Exception:
-                instance_start_ns = int(dt.timestamp() * 1_000_000_000)
-        else:
-            instance_start_ns = int(dt.timestamp() * 1_000_000_000)
+        instance_start_ns = to_ns(occurrence)
+        instance_end_ns = (instance_start_ns + duration_ns) if duration_ns else None
 
-        if instance_start_ns >= range_start_ns:
-            instance = {
-                **event_dict,
-                'start_at': instance_start_ns,
-                'end_at': (instance_start_ns + duration_ns) if duration_ns else None,
-                'instance_id': f'{event_dict["id"]}_{instance_start_ns}',
-            }
-            instances.append(instance)
-
-        dt = rule.after(dt)
+        if instance_start_ns >= range_start_ns or (instance_end_ns and instance_end_ns > range_start_ns):
+            instances.append(
+                {
+                    **event_dict,
+                    'start_at': instance_start_ns,
+                    'end_at': instance_end_ns,
+                    'instance_id': f'{event_dict["id"]}_{instance_start_ns}',
+                }
+            )
+            if len(instances) >= max_instances:
+                break
 
     return instances
+
+
+def _zone(tz: Optional[str]) -> Optional[ZoneInfo]:
+    """The user's timezone, or None (server-local time) if it is unset or unknown."""
+    if not tz:
+        return None
+    try:
+        return ZoneInfo(tz)
+    except Exception:
+        log.warning(f'Unknown timezone {tz!r}, falling back to server time')
+        return None
+
+
+def validate_event_rrule(rrule_str: Optional[str]) -> None:
+    """Raise ValueError unless the rule can be shown on a calendar.
+
+    Calendar events may repeat at most once a day. Anything more frequent
+    turns a month view into thousands of entries (and belongs in an
+    automation, not on a calendar).
+    """
+    if not rrule_str:
+        return
+
+    # Any fixed anchor does: only the shape of the rule is being checked.
+    anchor = datetime(2024, 1, 1, 9, 0, 0)
+    try:
+        rule = require_positive_interval(rrulestr(rrule_str, dtstart=anchor, ignoretz=True))
+    except Exception as e:
+        raise ValueError(f'Invalid RRULE: {e}')
+
+    too_frequent = ValueError('Calendar events cannot repeat more often than once a day')
+
+    rules = rule._rrule if isinstance(rule, rruleset) else [rule]
+    if any(r._freq > DAILY for r in rules):
+        raise too_frequent
+
+    first = rule.after(anchor - timedelta(seconds=1))
+    second = rule.after(first) if first else None
+    if first and second and second - first < timedelta(days=1):
+        raise too_frequent
 
 
 def ns_from_date(year: int, month: int, day: int, tz: Optional[str] = None) -> int:

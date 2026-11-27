@@ -53,7 +53,8 @@ export type CalendarEventForm = {
 	start_at: number;
 	end_at?: number;
 	all_day?: boolean;
-	rrule?: string;
+	// null on an update clears the repeat rule; leaving it out keeps it.
+	rrule?: string | null;
 	color?: string;
 	location?: string;
 	data?: Record<string, any>;

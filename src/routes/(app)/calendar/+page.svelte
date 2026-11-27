@@ -6,6 +6,7 @@
 	import {
 		getCalendars,
 		getCalendarEvents,
+		getCalendarEventById,
 		deleteCalendar,
 		type CalendarModel,
 		type CalendarEventModel
@@ -118,7 +119,7 @@
 		showEventModal = true;
 	}
 
-	function handleEventClick(e: CustomEvent<CalendarEventModel>) {
+	async function handleEventClick(e: CustomEvent<CalendarEventModel>) {
 		const evt = e.detail;
 		if (evt.meta?.automation_id) {
 			if (evt.meta?.chat_id) {
@@ -128,7 +129,12 @@
 			}
 			return;
 		}
-		editEvent = evt;
+		// An occurrence of a repeating task carries that occurrence's dates.
+		// The editor edits the task itself, so load it with its own start:
+		// saving the occurrence's dates would move the whole series.
+		editEvent = evt.instance_id
+			? ((await getCalendarEventById(localStorage.token, evt.id).catch(() => null)) ?? evt)
+			: evt;
 		defaultStartAt = null;
 		showEventModal = true;
 	}
