@@ -38,44 +38,75 @@ AUTOMATION_POLL_INTERVAL = int(os.getenv('AUTOMATION_POLL_INTERVAL', '10'))
 ####################
 
 
-def _parse_rule(s: str):
-    """Parse RRULE with clock-aligned DTSTART for sub-daily frequencies.
-
-    MINUTELY/HOURLY rules use a fixed epoch DTSTART (2000-01-01 00:00)
-    so intervals snap to clock boundaries (e.g. every 5min = :00, :05, :10).
-    """
-    raw = s.replace('RRULE:', '')
-    parts = dict(p.split('=', 1) for p in raw.split(';') if '=' in p)
-    freq = parts.get('FREQ', '')
-
-    if freq in ('MINUTELY', 'HOURLY'):
-        epoch = datetime(2000, 1, 1, 0, 0, 0)
-        return rrulestr(s, dtstart=epoch, ignoretz=True)
-    return rrulestr(s, ignoretz=True)
-
-
-def validate_rrule(s: str) -> None:
-    """Raise ValueError if the RRULE is malformed or exhausted."""
-    try:
-        rule = _parse_rule(s)
-    except Exception as e:
-        raise ValueError(f'Invalid RRULE: {e}')
-    if rule.after(datetime.now()) is None:
-        raise ValueError('RRULE has no future occurrences')
-
-
 _FAST_INTERVAL_UNITS = {
     'MINUTELY': 'minutes',
     'HOURLY': 'hours',
 }
 
-# Must match the epoch DTSTART that _parse_rule anchors MINUTELY/HOURLY
-# rules to. DAILY (and lower frequencies) are intentionally excluded: they
-# have no fixed epoch here (dateutil defaults DTSTART to "now" at parse
-# time when omitted), so a closed-form shortcut could change their
-# effective time-of-day. They also have few enough occurrences since 2000
-# that dateutil's walk is already fast.
+# The clock grid MINUTELY/HOURLY rules are aligned to. DAILY (and lower
+# frequencies) are intentionally excluded: they have no fixed epoch here
+# (dateutil defaults DTSTART to "now" at parse time when omitted), so
+# re-anchoring them could change their effective time-of-day. They also have
+# few enough occurrences since 2000 that dateutil's walk is already fast.
 _INTERVAL_EPOCH = datetime(2000, 1, 1, 0, 0, 0)
+
+
+def _now(tz: str = None) -> datetime:
+    """Naive wall-clock "now" in the user's timezone (server-local without one)."""
+    return datetime.now(ZoneInfo(tz)).replace(tzinfo=None) if tz else datetime.now()
+
+
+def _parse_rule(s: str, now: Optional[datetime] = None):
+    """Parse RRULE with clock-aligned DTSTART for sub-daily frequencies.
+
+    MINUTELY/HOURLY rules are aligned to a grid that starts at a fixed epoch
+    (2000-01-01 00:00) so intervals snap to clock boundaries (e.g. every
+    5min = :00, :05, :10).
+
+    dateutil finds the next occurrence by walking every occurrence from
+    DTSTART, which from the epoch itself takes seconds (millions of steps for
+    a minutely rule). The rule is therefore anchored at the last grid point at
+    or before ``now``: the occurrences from there on are identical, and the
+    walk is a handful of steps. ``now`` must be the same reference the caller
+    then searches from.
+    """
+    raw = s.replace('RRULE:', '')
+    parts = dict(p.split('=', 1) for p in raw.split(';') if '=' in p)
+    freq = parts.get('FREQ', '')
+    unit = _FAST_INTERVAL_UNITS.get(freq)
+
+    if unit is None:
+        return rrulestr(s, ignoretz=True)
+
+    dtstart = _INTERVAL_EPOCH
+    # COUNT is counted from DTSTART, so a rule using it keeps the epoch anchor
+    # (and its existing behaviour); COUNT also bounds how far the walk can go.
+    if 'COUNT' not in parts:
+        try:
+            interval = int(parts.get('INTERVAL', '1'))
+        except ValueError:
+            interval = 0  # let dateutil report the malformed INTERVAL
+        anchor = now or datetime.now()
+        if interval > 0 and anchor > _INTERVAL_EPOCH:
+            step = timedelta(**{unit: interval})
+            dtstart = _INTERVAL_EPOCH + ((anchor - _INTERVAL_EPOCH) // step) * step
+
+    return rrulestr(s, dtstart=dtstart, ignoretz=True)
+
+
+def validate_rrule(s: str, tz: str = None) -> None:
+    """Raise ValueError if the RRULE is malformed or exhausted.
+
+    Pass the user's ``tz`` so "exhausted" is judged against the same clock the
+    schedule is later run on (see next_run_ns).
+    """
+    now = _now(tz)
+    try:
+        rule = _parse_rule(s, now)
+    except Exception as e:
+        raise ValueError(f'Invalid RRULE: {e}')
+    if rule.after(now) is None:
+        raise ValueError('RRULE has no future occurrences')
 
 
 def _fast_interval_after(s: str, now: datetime) -> Optional[datetime]:
@@ -127,12 +158,11 @@ def next_run_ns(s: str, tz: str = None) -> Optional[int]:
     same-day occurrences (e.g. BYHOUR=9,14) whenever the server tz
     differs from the user's.
     """
-    now = datetime.now(ZoneInfo(tz)) if tz else datetime.now()
-    now_naive = now.replace(tzinfo=None)
+    now_naive = _now(tz)
 
     dt = _fast_interval_after(s, now_naive)
     if dt is None:
-        dt = _parse_rule(s).after(now_naive)
+        dt = _parse_rule(s, now_naive).after(now_naive)
     if dt is None:
         return None
     if tz:
@@ -141,9 +171,13 @@ def next_run_ns(s: str, tz: str = None) -> Optional[int]:
 
 
 def next_n_runs_ns(s: str, n: int = 5, tz: str = None) -> list[int]:
-    """Compute next N occurrences for UI preview."""
+    """Compute next N occurrences for UI preview.
+
+    Starts from "now" on the user's clock, like next_run_ns, so the preview
+    matches what will actually run when the server is in another timezone.
+    """
     result = []
-    dt = datetime.now()
+    dt = _now(tz)
 
     fast_next = _fast_interval_after(s, dt)
     if fast_next is not None:
@@ -158,7 +192,7 @@ def next_n_runs_ns(s: str, n: int = 5, tz: str = None) -> list[int]:
             fast_next = _fast_interval_after(s, fast_next)
         return result
 
-    rule = _parse_rule(s)
+    rule = _parse_rule(s, dt)
     for _ in range(n):
         dt = rule.after(dt)
         if not dt:
@@ -177,8 +211,8 @@ def rrule_interval_seconds(s: str) -> Optional[int]:
     Returns None for one-shot (COUNT=1) schedules or rules
     with fewer than two future occurrences.
     """
-    rule = _parse_rule(s)
     now = datetime.now()
+    rule = _parse_rule(s, now)
     first = rule.after(now)
     if first is None:
         return None

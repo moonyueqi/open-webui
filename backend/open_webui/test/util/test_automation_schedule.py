@@ -1,4 +1,6 @@
+import time
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -15,6 +17,105 @@ def _dtstart(days_ahead: int = 2) -> str:
         hour=9, minute=0, second=0, microsecond=0
     )
     return start.strftime("DTSTART:%Y%m%dT%H%M%S")
+
+
+def _timed(fn, *args, **kwargs):
+    started = time.perf_counter()
+    result = fn(*args, **kwargs)
+    return result, time.perf_counter() - started
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=MINUTELY",
+        "FREQ=MINUTELY;INTERVAL=5",
+        "RRULE:FREQ=MINUTELY;INTERVAL=5;BYDAY=MO,TU,WE,TH,FR",
+        "FREQ=MINUTELY;INTERVAL=7;BYHOUR=9,10,11,14",
+        "FREQ=HOURLY",
+        "FREQ=HOURLY;INTERVAL=3;BYDAY=MO,WE,FR",
+        "FREQ=HOURLY;BYMINUTE=15,45",
+    ],
+)
+def test_sub_daily_rules_are_validated_without_walking_from_the_epoch(schedule, rule):
+    """Used to take seconds per call (6s for "every 5 minutes"), blocking the server."""
+    _, validate_seconds = _timed(schedule.validate_rrule, rule)
+    interval, interval_seconds = _timed(schedule.rrule_interval_seconds, rule)
+
+    assert validate_seconds < 0.5
+    assert interval_seconds < 0.5
+    assert interval and interval > 0
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=MINUTELY;INTERVAL=45",
+        "FREQ=MINUTELY;INTERVAL=90;BYDAY=MO,TU,WE,TH,FR",
+        "FREQ=MINUTELY;INTERVAL=35;BYHOUR=9,10,11,14",
+        "FREQ=HOURLY;INTERVAL=7",
+        "FREQ=HOURLY;INTERVAL=3;BYDAY=MO,WE,FR",
+        "FREQ=HOURLY;BYMINUTE=15,45",
+        "FREQ=HOURLY;INTERVAL=5;UNTIL=20991231T000000",
+    ],
+)
+def test_anchoring_near_now_keeps_the_same_occurrences(schedule, rule):
+    """The shortcut must not move a schedule: compare with a walk from the epoch."""
+    from dateutil.rrule import rrulestr
+
+    now = datetime(2026, 11, 27, 10, 17, 33)
+    reference = rrulestr(rule, dtstart=datetime(2000, 1, 1), ignoretz=True)
+    anchored = schedule._parse_rule(rule, now)
+
+    expected, actual = [], []
+    after_expected = after_actual = now
+    for _ in range(6):
+        after_expected = reference.after(after_expected)
+        after_actual = anchored.after(after_actual)
+        expected.append(after_expected)
+        actual.append(after_actual)
+
+    assert actual == expected
+
+
+def test_rules_with_count_keep_the_epoch_anchor(schedule):
+    """COUNT is counted from DTSTART, so those rules are left exactly as they were."""
+    with pytest.raises(ValueError, match="no future occurrences"):
+        schedule.validate_rrule("FREQ=HOURLY;COUNT=5")
+
+
+@pytest.mark.parametrize(
+    "rule", ["FREQ=MINUTELY;INTERVAL=abc", "FREQ=HOURLY;BYDAY=XX", "nonsense"]
+)
+def test_malformed_rules_are_still_rejected(schedule, rule):
+    with pytest.raises(ValueError, match="Invalid RRULE"):
+        schedule.validate_rrule(rule)
+
+
+@pytest.mark.parametrize("tz", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
+@pytest.mark.parametrize("rule", ["FREQ=HOURLY", "FREQ=HOURLY;BYMINUTE=0"])
+def test_preview_starts_from_now_on_the_users_clock(schedule, tz, rule):
+    """Whatever the server's timezone, an hourly schedule next runs within the hour."""
+    now_ns = time.time_ns()
+    hour_ns = 3600 * 1_000_000_000
+
+    runs = schedule.next_n_runs_ns(rule, n=3, tz=tz)
+
+    assert now_ns < runs[0] <= now_ns + hour_ns
+    assert [b - a for a, b in zip(runs, runs[1:])] == [hour_ns, hour_ns]
+    assert runs[0] == schedule.next_run_ns(rule, tz=tz)
+
+
+@pytest.mark.parametrize("tz", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
+def test_one_shot_is_judged_on_the_users_clock(schedule, tz):
+    """A one-shot an hour from now for the user is valid wherever the server is."""
+    local = datetime.now(ZoneInfo(tz)).replace(tzinfo=None)
+    upcoming = (local + timedelta(hours=1)).strftime("DTSTART:%Y%m%dT%H%M%S")
+    passed = (local - timedelta(hours=1)).strftime("DTSTART:%Y%m%dT%H%M%S")
+
+    schedule.validate_rrule(f"{upcoming}\nRRULE:FREQ=DAILY;COUNT=1", tz=tz)
+    with pytest.raises(ValueError, match="no future occurrences"):
+        schedule.validate_rrule(f"{passed}\nRRULE:FREQ=DAILY;COUNT=1", tz=tz)
 
 
 def test_interval_of_a_one_shot_schedule_is_none(schedule):
