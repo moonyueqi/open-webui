@@ -394,8 +394,11 @@ else:
     except Exception:
         DATABASE_POOL_RECYCLE = 3600
 
+# WAL lets readers and a writer run together on SQLite. The database file must
+# live on a local disk (network filesystems such as NFS/SMB are unsafe with WAL).
+# Set DATABASE_ENABLE_SQLITE_WAL=False to keep the old DELETE journal mode.
 DATABASE_ENABLE_SQLITE_WAL = (
-    os.environ.get("DATABASE_ENABLE_SQLITE_WAL", "False").lower() == "true"
+    os.environ.get("DATABASE_ENABLE_SQLITE_WAL", "True").lower() == "true"
 )
 
 DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL = os.environ.get(
