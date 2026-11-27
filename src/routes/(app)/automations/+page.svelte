@@ -38,6 +38,7 @@
 
 	let showCreateModal = false;
 	let cloneFrom: AutomationResponse | null = null;
+	let bulkToggling = false;
 
 	let showDeleteConfirm = false;
 	let deleteTarget: AutomationResponse | null = null;
@@ -91,6 +92,53 @@
 		});
 		if (res) {
 			automations = (automations ?? []).map((a) => (a.id === res.id ? res : a));
+		}
+	};
+
+	/** Every automation matching the current search and status filter, not just this page. */
+	const getAllAutomations = async (
+		search: string | null = null,
+		status = 'all'
+	): Promise<AutomationResponse[]> => {
+		let currentPage = 1;
+		let allAutomations: AutomationResponse[] = [];
+		let totalAutomations = 0;
+
+		do {
+			const res = await getAutomationItems(localStorage.token, search, status, currentPage);
+			const pageItems = res?.items ?? [];
+			totalAutomations = res?.total ?? pageItems.length;
+			allAutomations = [...allAutomations, ...pageItems];
+			currentPage += 1;
+			if (pageItems.length === 0) break;
+		} while (allAutomations.length < totalAutomations);
+
+		return allAutomations;
+	};
+
+	const bulkToggleHandler = async (enable: boolean) => {
+		if (bulkToggling) return;
+		bulkToggling = true;
+		try {
+			const allAutomations = await getAllAutomations(query, statusFilter).catch((err) => {
+				toast.error(`${err}`);
+				return null;
+			});
+			if (!allAutomations) return;
+
+			const targets = allAutomations.filter((a) => a.is_active !== enable);
+			if (targets.length === 0) return;
+
+			await Promise.all(targets.map((a) => toggleAutomationById(localStorage.token, a.id)));
+			// Enabling under "Paused" (or disabling under "Enabled") empties the
+			// current page; go back to page 1 so the filter shows what is left.
+			if (statusFilter !== 'all') page = 1;
+			await getAutomationList();
+		} catch (err) {
+			toast.error(`${err}`);
+			await getAutomationList();
+		} finally {
+			bulkToggling = false;
 		}
 	};
 
@@ -415,7 +463,9 @@
 					</div>
 
 					<!-- Filter -->
-					<div class="px-3.5 flex w-full bg-transparent overflow-x-auto scrollbar-none shrink-0">
+					<div
+						class="px-3.5 flex w-full items-center justify-between gap-2 bg-transparent overflow-x-auto scrollbar-none shrink-0"
+					>
 						<div
 							class="flex gap-0.5 w-fit text-center text-sm rounded-full bg-transparent px-1 whitespace-nowrap"
 						>
@@ -447,6 +497,25 @@
 									</div>
 								</svelte:fragment>
 							</Select>
+						</div>
+
+						<div class="flex items-center gap-1 shrink-0 pr-1">
+							<button
+								class="px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition disabled:opacity-50"
+								type="button"
+								disabled={bulkToggling || !(automations?.length)}
+								on:click={() => bulkToggleHandler(true)}
+							>
+								{$i18n.t('Enable All')}
+							</button>
+							<button
+								class="px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition disabled:opacity-50"
+								type="button"
+								disabled={bulkToggling || !(automations?.length)}
+								on:click={() => bulkToggleHandler(false)}
+							>
+								{$i18n.t('Disable All')}
+							</button>
 						</div>
 					</div>
 
