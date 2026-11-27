@@ -501,13 +501,14 @@ async def get_tools_by_id(
 
     if tools:
         if _user_has_tool_access(user, tools, "read", db):
-            return ToolAccessResponse(
-                **tools.model_dump(),
-                write_access=(
-                    (user.role == "admin" and BYPASS_ADMIN_ACCESS_CONTROL)
-                    or _user_has_tool_access(user, tools, "write", db)
-                ),
+            write_access = (user.role == "admin" and BYPASS_ADMIN_ACCESS_CONTROL) or (
+                _user_has_tool_access(user, tools, "write", db)
             )
+            data = tools.model_dump()
+            if not write_access:
+                # extra='allow' re-admits content from model_dump; source is writer-only
+                data.pop("content", None)
+            return ToolAccessResponse(**data, write_access=write_access)
         else:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
