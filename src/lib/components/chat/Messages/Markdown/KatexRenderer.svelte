@@ -26,8 +26,19 @@
 	onMount(async () => {
 		renderToString = await getKatexRenderer();
 	});
+
+	// Only re-render when the formula, display mode or the loader changes —
+	// not on every parent re-render while the chat is streaming.
+	let renderedHTML = '';
+	$: if (renderToString) {
+		try {
+			renderedHTML = renderToString(content, { displayMode, throwOnError: false });
+		} catch {
+			renderedHTML = content;
+		}
+	}
 </script>
 
-{#if renderToString}
-	{@html renderToString(content, { displayMode, throwOnError: false })}
+{#if renderToString && renderedHTML}
+	{@html renderedHTML}
 {/if}

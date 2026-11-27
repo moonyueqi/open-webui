@@ -37,6 +37,10 @@
 
 	let tokens = [];
 	let pendingUpdate = null;
+	/** @type {string | null} */
+	let lastContent = null;
+	/** @type {string | null} */
+	let lastParsedContent = null;
 
 	const options = {
 		throwOnError: false,
@@ -58,22 +62,31 @@
 	});
 
 	const parseTokens = () => {
-		tokens = marked.lexer(replaceTokens(processResponseContent(content), model?.name, $user?.name));
+		if (content === lastContent) return;
+		lastContent = content;
+
+		const processed = replaceTokens(processResponseContent(content), model?.name, $user?.name);
+		if (processed === lastParsedContent) return;
+		lastParsedContent = processed;
+
+		tokens = marked.lexer(processed);
 	};
 
-	// Throttle parsing to once per animation frame while streaming
-	$: if (content) {
-		if (done) {
-			cancelAnimationFrame(pendingUpdate);
-			pendingUpdate = null;
-			parseTokens();
-		} else if (!pendingUpdate) {
+	// Always schedule through rAF — including when `done` flips true — so a
+	// burst of final tokens cannot parse synchronously on the main thread.
+	// Coalesce: at most one parse per animation frame, and skip unchanged content.
+	// The argument exists so Svelte re-runs this when `content` changes.
+	/** @param {string} [_content] */
+	const updateHandler = (_content) => {
+		if (content && !pendingUpdate) {
 			pendingUpdate = requestAnimationFrame(() => {
 				pendingUpdate = null;
 				parseTokens();
 			});
 		}
-	}
+	};
+
+	$: updateHandler(content);
 
 	onDestroy(() => {
 		cancelAnimationFrame(pendingUpdate);

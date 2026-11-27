@@ -43,11 +43,20 @@
 	const componentId = id || uuidv4();
 
 	function parseJSONString(str: string) {
-		try {
-			return parseJSONString(JSON.parse(str));
-		} catch (e) {
-			return str;
+		// Unwrap nested JSON-encoded strings iteratively. The previous recursive
+		// form re-parsed its own result until JSON.parse threw; on scalars
+		// (e.g. JSON.parse('5') -> 5) that overflowed the stack and was caught —
+		// wasted work on every completed tool-call payload.
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		let value: any = str;
+		while (typeof value === 'string') {
+			try {
+				value = JSON.parse(value);
+			} catch {
+				break;
+			}
 		}
+		return value;
 	}
 
 	function formatJSONString(str: string) {
@@ -75,15 +84,20 @@
 		}
 	}
 
-	$: args = decode(attributes?.arguments ?? '');
-	$: result = decode(attributes?.result ?? '');
-	$: files = parseJSONString(decode(attributes?.files ?? ''));
 	$: embeds = parseJSONString(decode(attributes?.embeds ?? ''));
+	// Collapsed tool calls skip parsing/formatting arguments and results —
+	// heavy chats with many tool payloads were paying that cost for nothing.
+	$: args =
+		open || (Array.isArray(embeds) && embeds.length > 0)
+			? decode(attributes?.arguments ?? '')
+			: '';
+	$: result = open ? decode(attributes?.result ?? '') : '';
+	$: files = open ? parseJSONString(decode(attributes?.files ?? '')) : [];
 	$: isDone = attributes?.done === 'true';
 	$: isExecuting = attributes?.done && attributes?.done !== 'true';
 
-	$: parsedArgs = parseArguments(args);
-	$: parsedResult = parseJSONString(result);
+	$: parsedArgs = open ? parseArguments(args) : null;
+	$: parsedResult = open ? parseJSONString(result) : '';
 </script>
 
 <div {id} class={className}>
