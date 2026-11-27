@@ -473,7 +473,11 @@
 	// `char` is the trigger char that the mention turndown rule emits, e.g. '$' for skills, '@' for models.
 	// We inject HTML directly so the `data-mention-suggestion-char` attribute is preserved on the rendered
 	// span. The turndown rule reads that attribute when serializing the editor content back to text.
-	export const insertMention = (char: string, id: string, label?: string) => {
+	export const insertMention = (
+		char: string,
+		id: string,
+		label: string | undefined = undefined
+	) => {
 		if (!editor || !editor.view) return;
 
 		const safeId = String(id).replace(/"/g, '&quot;');

@@ -7,7 +7,10 @@ import fs from 'node:fs';
 const config = {
 	// Consult https://kit.svelte.dev/docs/integrations#preprocessors
 	// for more information about preprocessors
-	preprocess: vitePreprocess(),
+	// Svelte 5.53+ no longer strips TypeScript from <script lang="ts"> unless
+	// script preprocessing is requested explicitly; without it, `?:` and return
+	// types leak into the Rollup bundle and the production build fails.
+	preprocess: vitePreprocess({ script: true, style: true }),
 	kit: {
 		// adapter-auto only supports some environments, see https://kit.svelte.dev/docs/adapter-auto for a list.
 		// If your environment is not supported or you settled on a specific environment, switch out the adapter.

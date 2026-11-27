@@ -342,7 +342,11 @@
 		}
 	};
 
-	export const setText = async (text?: string, cb?: (text: string) => void) => {
+	// Default params (not `?`) so the compiled export stays valid JS under Svelte 5.53+.
+	export const setText = async (
+		text: string | undefined = undefined,
+		cb: ((text: string) => void) | undefined = undefined
+	) => {
 		const chatInput = document.getElementById('chat-input');
 
 		if (chatInput) {
