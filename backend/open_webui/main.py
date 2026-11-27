@@ -1970,7 +1970,14 @@ async def chat_completion(
             except Exception as e:
                 log.debug(f"Error emitting chat:active: {e}")
 
-    if (
+    # Sub-agent runs read the reply as soon as this handler returns, so they
+    # have to run inline. They are already tracked as a task by the delegating
+    # tool call, which is what makes them stoppable.
+    is_internal = getattr(request.state, "internal", False) is True
+
+    if is_internal:
+        return await process_chat(request, form_data, user, metadata, model)
+    elif (
         metadata.get("session_id")
         and metadata.get("chat_id")
         and metadata.get("message_id")
