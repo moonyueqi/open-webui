@@ -68,6 +68,76 @@ def test_failed_reply_is_recorded_as_an_error(
     assert reply["error"]["content"] == "upstream model unavailable"
 
 
+def test_background_runs_stay_referenced_until_they_finish(
+    webui_main, make_user, fake_chat_pipeline
+):
+    from open_webui.models.automations import AutomationRuns
+    from open_webui.utils import automations
+
+    automation = _make_automation(make_user("admin"))
+
+    async def run():
+        task = automations.start_automation_run(webui_main.app, automation)
+        held_while_running = task in automations._running_runs
+        await task
+        await asyncio.sleep(0)
+        return held_while_running, task in automations._running_runs
+
+    held_while_running, held_afterwards = asyncio.run(run())
+
+    assert held_while_running is True
+    assert held_afterwards is False
+    assert AutomationRuns.get_latest(automation.id).status == "success"
+
+
+def test_shutdown_stops_running_automations_and_records_them(
+    webui_main, make_user, fake_chat_pipeline
+):
+    from open_webui.models.automations import AutomationRuns
+    from open_webui.utils import automations
+
+    fake_chat_pipeline["delay"] = 30
+    automation = _make_automation(make_user("admin"))
+
+    async def run():
+        task = automations.start_automation_run(webui_main.app, automation)
+        for _ in range(100):
+            if fake_chat_pipeline["calls"]:
+                break
+            await asyncio.sleep(0.02)
+        await automations.stop_running_automations(timeout=3)
+        return task
+
+    task = asyncio.run(run())
+
+    assert task.cancelled()
+    run_record = AutomationRuns.get_latest(automation.id)
+    assert run_record.status == "error"
+    assert run_record.chat_id
+
+
+def test_lifespan_keeps_the_workers_referenced_and_cancels_them_on_shutdown(
+    webui_main,
+):
+    app = webui_main.app
+
+    async def run():
+        async with webui_main.lifespan(app):
+            workers = [
+                app.state.automation_worker_task,
+                app.state.calendar_alert_worker_task,
+            ]
+            await asyncio.sleep(0.05)
+            running = [not worker.done() for worker in workers]
+        await asyncio.sleep(0.05)
+        return running, [worker.cancelled() for worker in workers]
+
+    running, cancelled = asyncio.run(run())
+
+    assert running == [True, True]
+    assert cancelled == [True, True]
+
+
 def test_stopped_run_is_recorded_as_an_error(
     webui_main, make_user, fake_chat_pipeline
 ):

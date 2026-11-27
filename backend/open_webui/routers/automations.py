@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 from typing import Optional
@@ -18,7 +17,7 @@ from open_webui.utils.automations import (
     validate_rrule,
     next_run_ns,
     next_n_runs_ns,
-    execute_automation,
+    start_automation_run,
     rrule_interval_seconds,
 )
 from open_webui.utils.auth import get_verified_user, get_admin_user
@@ -274,7 +273,7 @@ async def run_automation_by_id(
     check_automations_permission(request, user)
     automation = Automations.get_by_id(id, db=db)
     check_automation_access(automation, user)
-    asyncio.create_task(execute_automation(request.app, automation))
+    start_automation_run(request.app, automation)
     return enrich_automation(automation, db, tz=user.timezone)
 
 

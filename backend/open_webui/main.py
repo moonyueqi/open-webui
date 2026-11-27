@@ -653,8 +653,14 @@ async def lifespan(app: FastAPI):
     from open_webui.utils.automations import automation_worker_loop
     from open_webui.utils.calendar import calendar_alert_worker_loop
 
-    asyncio.create_task(automation_worker_loop(app))
-    asyncio.create_task(calendar_alert_worker_loop(app))
+    # Keep the workers referenced: the event loop only holds weak references to
+    # tasks, so an unreferenced loop can be garbage-collected and silently stop.
+    app.state.automation_worker_task = asyncio.create_task(
+        automation_worker_loop(app)
+    )
+    app.state.calendar_alert_worker_task = asyncio.create_task(
+        calendar_alert_worker_loop(app)
+    )
 
     if app.state.config.ENABLE_BASE_MODELS_CACHE:
         try:
@@ -713,6 +719,14 @@ async def lifespan(app: FastAPI):
 
     if hasattr(app.state, "redis_task_command_listener"):
         app.state.redis_task_command_listener.cancel()
+
+    # Stop claiming new work first, then stop the runs that are still going.
+    app.state.automation_worker_task.cancel()
+    app.state.calendar_alert_worker_task.cancel()
+
+    from open_webui.utils.automations import stop_running_automations
+
+    await stop_running_automations()
 
 
 app = FastAPI(

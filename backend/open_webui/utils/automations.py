@@ -209,12 +209,34 @@ async def automation_worker_loop(app) -> None:
             if batch:
                 log.info(f'Claimed {len(batch)} due automation(s)')
             for automation in batch:
-                asyncio.create_task(execute_automation(app, automation))
+                start_automation_run(app, automation)
         except Exception:
             log.exception('Automation worker error')
 
         # Jitter to spread load across instances
         await asyncio.sleep(AUTOMATION_POLL_INTERVAL + random.uniform(0, 2))
+
+
+# The event loop only holds weak references to tasks, so a run nobody else
+# references can be garbage-collected in the middle of its reply.
+_running_runs: set[asyncio.Task] = set()
+
+
+def start_automation_run(app, automation: AutomationModel) -> asyncio.Task:
+    """Run an automation in the background and keep it referenced until it ends."""
+    task = asyncio.create_task(execute_automation(app, automation))
+    _running_runs.add(task)
+    task.add_done_callback(_running_runs.discard)
+    return task
+
+
+async def stop_running_automations(timeout: float = 5.0) -> None:
+    """Cancel in-flight runs at shutdown and let them record that they were stopped."""
+    running = list(_running_runs)
+    for task in running:
+        task.cancel()
+    if running:
+        await asyncio.wait(running, timeout=timeout)
 
 
 ##########################
