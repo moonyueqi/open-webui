@@ -25,6 +25,7 @@ from starlette.datastructures import Headers
 from open_webui.models.automations import Automations, AutomationRuns, AutomationModel
 from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.users import Users
+from open_webui.utils.access_control import has_permission
 from open_webui.utils.task import prompt_template
 from open_webui.internal.db import get_db
 
@@ -248,8 +249,12 @@ async def automation_worker_loop(app) -> None:
     log.info(f'Automation worker started (poll interval: {AUTOMATION_POLL_INTERVAL}s)')
     while True:
         try:
-            with get_db() as db:
-                batch = Automations.claim_due(int(time.time_ns()), limit=10, db=db)
+            # Nothing is claimed while the feature is switched off; whatever
+            # came due in the meantime runs once it is switched back on.
+            batch = []
+            if app.state.config.ENABLE_AUTOMATIONS:
+                with get_db() as db:
+                    batch = Automations.claim_due(int(time.time_ns()), limit=10, db=db)
             if batch:
                 log.info(f'Claimed {len(batch)} due automation(s)')
             for automation in batch:
@@ -450,6 +455,16 @@ async def execute_automation(app, automation: AutomationModel) -> None:
         user = Users.get_user_by_id(automation.user_id)
         if not user:
             _record_run(automation.id, 'error', error='User not found')
+            return
+
+        # The owner was allowed to create this automation, but that was then:
+        # an account that has since been demoted, deactivated or lost the
+        # permission must not keep running it.
+        if user.role not in ('user', 'admin') or (
+            user.role != 'admin'
+            and not has_permission(user.id, 'features.automations', app.state.config.USER_PERMISSIONS)
+        ):
+            await _finish_run(automation, 'error', error='Owner no longer permitted to run automations')
             return
 
         prompt = prompt_template(automation.data['prompt'], user)
