@@ -13,27 +13,69 @@
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import DocumentPage from '$lib/components/icons/DocumentPage.svelte';
+	import Folder from '$lib/components/icons/Folder.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import DirectoryRow from './DirectoryRow.svelte';
 
 	export let knowledge = null;
 	export let selectedFileId = null;
 	export let files = [];
+	export let directories = [];
+	// Set when the listing spans several directories, e.g. search results
+	export let showDirectoryPath = false;
 
 	export let onClick = (fileId) => {};
 	export let onDelete = (fileId) => {};
+	export let onNavigateDirectory = (directoryId: string) => {};
+	export let onRenameDirectory = (id: string, name: string) => {};
+	export let onDeleteDirectory = (id: string) => {};
+	export let onMoveFileToDirectory = (fileId: string, directoryId: string) => {};
+	export let onMoveDirectoryToDirectory = (dirId: string, targetDirectoryId: string) => {};
 </script>
 
 <div class="max-h-full flex flex-col w-full gap-0.5 px-1">
+	{#each directories as directory (directory.id)}
+		<DirectoryRow
+			{directory}
+			writeAccess={knowledge?.write_access}
+			onNavigate={(id) => onNavigateDirectory(id)}
+			onRename={(id, name) => onRenameDirectory(id, name)}
+			onDelete={(id) => onDeleteDirectory(id)}
+			onFileDrop={(fileId, directoryId) => onMoveFileToDirectory(fileId, directoryId)}
+			onDirDrop={(dirId, targetId) => onMoveDirectoryToDirectory(dirId, targetId)}
+		/>
+	{/each}
+
 	{#each files as file (file?.id ?? file?.itemId ?? file?.tempId)}
-		<button
-			class="group flex items-center w-full px-3 py-2.5 rounded-xl text-left transition-all duration-200
+		<!-- A div rather than a button: Firefox does not start a drag from a button -->
+		<div
+			class="group flex items-center w-full px-3 py-2.5 rounded-xl text-left transition-all duration-200 cursor-pointer
 				{selectedFileId === (file?.id ?? file?.tempId)
 					? 'bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20'
 					: 'hover:bg-gray-50 dark:hover:bg-gray-850/60 border border-transparent hover:border-gray-200/60 dark:hover:border-gray-700/40'}"
-			type="button"
+			role="button"
+			tabindex="0"
+			draggable={knowledge?.write_access && file?.id && file?.status !== 'uploading'
+				? 'true'
+				: 'false'}
 			on:click={async () => {
 				onClick(file?.id ?? file?.tempId);
+			}}
+			on:keydown={(e) => {
+				if (e.target !== e.currentTarget) return;
+				if (e.key === 'Enter' || e.key === ' ') {
+					e.preventDefault();
+					onClick(file?.id ?? file?.tempId);
+				}
+			}}
+			on:dragstart={(e) => {
+				if (file?.id) {
+					e.dataTransfer?.setData(
+						'application/x-kb-file-move',
+						JSON.stringify({ fileId: file.id })
+					);
+				}
 			}}
 		>
 			<div class="flex items-center gap-3 flex-1 min-w-0">
@@ -54,6 +96,15 @@
 						{file?.name ?? file?.meta?.name}
 					</div>
 					<div class="flex items-center gap-2 mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+						{#if showDirectoryPath && file?.directory_path}
+							<span class="flex items-center gap-1 min-w-0">
+								<Folder className="size-3 shrink-0" />
+								<span class="line-clamp-1 break-all">{file.directory_path}</span>
+							</span>
+							{#if file?.meta?.size || file?.updated_at || file?.user}
+								<span class="text-gray-300 dark:text-gray-600">·</span>
+							{/if}
+						{/if}
 						{#if file?.meta?.size}
 							<span>{formatFileSize(file?.meta?.size)}</span>
 						{/if}
@@ -102,6 +153,6 @@
 					</Tooltip>
 				</div>
 			{/if}
-		</button>
+		</div>
 	{/each}
 </div>

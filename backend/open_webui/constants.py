@@ -40,6 +40,12 @@ class ERROR_MESSAGES(str, Enum):
     NAME_TAG_TAKEN = "此名称标签已被注册，请选择其他名称标签。"
     KNOWLEDGE_NAME_TAKEN = "您已有一个同名的知识库，请使用其他名称。"
     KNOWLEDGE_FILE_NAME_TAKEN = "该知识库中已存在同名文件，请重命名后再添加。"
+    KNOWLEDGE_DIRECTORY_NAME_TAKEN = "当前位置已存在同名目录，请使用其他名称。"
+    KNOWLEDGE_DIRECTORY_NAME_INVALID = (
+        "目录名称不能为空，不能包含 / 或 \\，且长度不能超过255个字符。"
+    )
+    KNOWLEDGE_DIRECTORY_NOT_FOUND = "未找到目标目录，它可能已被删除。"
+    KNOWLEDGE_DIRECTORY_MOVE_INVALID = "不能将目录移动到它自身或它的子目录中。"
     SKILL_NAME_TAKEN = "已存在同名的技能，请使用其他名称。"
     TOOL_NAME_TAKEN = "已存在同名的工具，请使用其他名称。"
     MODEL_ID_TOO_LONG = "模型ID过长，请确保模型ID长度不超过256个字符。"

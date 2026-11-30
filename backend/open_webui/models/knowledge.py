@@ -23,11 +23,13 @@ from sqlalchemy import (
     BigInteger,
     Column,
     ForeignKey,
+    Index,
     String,
     Text,
     JSON,
     UniqueConstraint,
     cast,
+    func,
     or_,
 )
 
@@ -51,6 +53,34 @@ class Knowledge(Base):
 
     created_at = Column(BigInteger)
     updated_at = Column(BigInteger)
+
+
+class KnowledgeDirectory(Base):
+    __tablename__ = "knowledge_directory"
+
+    id = Column(Text, unique=True, primary_key=True)
+    knowledge_id = Column(
+        Text, ForeignKey("knowledge.id", ondelete="CASCADE"), nullable=False
+    )
+    parent_id = Column(
+        Text, ForeignKey("knowledge_directory.id", ondelete="CASCADE"), nullable=True
+    )
+    name = Column(Text, nullable=False)
+    user_id = Column(Text, nullable=False)
+
+    created_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "knowledge_id",
+            "parent_id",
+            "name",
+            name="uq_knowledge_directory_knowledge_parent_name",
+        ),
+        Index("ix_knowledge_directory_knowledge_id", "knowledge_id"),
+        Index("ix_knowledge_directory_parent_id", "parent_id"),
+    )
 
 
 class KnowledgeModel(BaseModel):
@@ -79,6 +109,9 @@ class KnowledgeFile(Base):
         Text, ForeignKey("knowledge.id", ondelete="CASCADE"), nullable=False
     )
     file_id = Column(Text, ForeignKey("file.id", ondelete="CASCADE"), nullable=False)
+    directory_id = Column(
+        Text, ForeignKey("knowledge_directory.id", ondelete="SET NULL"), nullable=True
+    )
     user_id = Column(Text, nullable=False)
 
     created_at = Column(BigInteger, nullable=False)
@@ -88,6 +121,7 @@ class KnowledgeFile(Base):
         UniqueConstraint(
             "knowledge_id", "file_id", name="uq_knowledge_file_knowledge_file"
         ),
+        Index("ix_knowledge_file_directory_id", "directory_id"),
     )
 
 
@@ -95,12 +129,31 @@ class KnowledgeFileModel(BaseModel):
     id: str
     knowledge_id: str
     file_id: str
+    directory_id: Optional[str] = None
     user_id: str
 
     created_at: int  # timestamp in epoch
     updated_at: int  # timestamp in epoch
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class KnowledgeDirectoryModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    knowledge_id: str
+    parent_id: Optional[str] = None
+    name: str
+    user_id: str
+
+    created_at: int  # timestamp in epoch
+    updated_at: int  # timestamp in epoch
+
+
+class KnowledgeDirectoryForm(BaseModel):
+    name: str
+    parent_id: Optional[str] = None
 
 
 ####################
@@ -126,6 +179,9 @@ class KnowledgeForm(BaseModel):
 
 class FileUserResponse(FileModelResponse):
     user: Optional[UserResponse] = None
+    # Where the file sits inside its knowledge base (None / "" = root level).
+    directory_id: Optional[str] = None
+    directory_path: Optional[str] = None
 
 
 class KnowledgeListResponse(BaseModel):
@@ -135,6 +191,8 @@ class KnowledgeListResponse(BaseModel):
 
 class KnowledgeFileListResponse(BaseModel):
     items: list[FileUserResponse]
+    directories: list[KnowledgeDirectoryModel] = Field(default_factory=list)
+    breadcrumbs: list[KnowledgeDirectoryModel] = Field(default_factory=list)
     total: int
 
 
@@ -502,11 +560,20 @@ class KnowledgeTable:
         try:
             with get_db_context(db) as db:
                 query = (
-                    db.query(File, User)
+                    db.query(File, User, KnowledgeFile.directory_id)
                     .join(KnowledgeFile, File.id == KnowledgeFile.file_id)
                     .outerjoin(User, User.id == KnowledgeFile.user_id)
                     .filter(KnowledgeFile.knowledge_id == knowledge_id)
                 )
+
+                # Omit directory_id to include every directory; supply it to
+                # restrict the listing to one level.
+                directory_id = filter.get("directory_id") if filter else None
+                if directory_id:
+                    query = query.filter(KnowledgeFile.directory_id == directory_id)
+                elif filter and "directory_id" in filter:
+                    # A supplied but falsy directory_id selects root-level files only.
+                    query = query.filter(KnowledgeFile.directory_id.is_(None))
 
                 # Default sort: updated_at descending
                 primary_sort = File.updated_at.desc()
@@ -552,8 +619,26 @@ class KnowledgeTable:
 
                 items = query.all()
 
+                directories = {
+                    directory.id: directory
+                    for directory in self.get_all_directories(knowledge_id, db=db)
+                }
+                paths = {}
+
+                def directory_path(directory_id):
+                    if directory_id not in paths:
+                        names, seen = [], set()
+                        current = directory_id
+                        while current in directories and current not in seen:
+                            seen.add(current)
+                            directory = directories[current]
+                            names.append(directory.name)
+                            current = directory.parent_id
+                        paths[directory_id] = "/".join(reversed(names))
+                    return paths[directory_id]
+
                 files = []
-                for file, user in items:
+                for file, user, file_directory_id in items:
                     files.append(
                         FileUserResponse(
                             **FileModel.model_validate(file).model_dump(),
@@ -564,10 +649,21 @@ class KnowledgeTable:
                                 if user
                                 else None
                             ),
+                            directory_id=file_directory_id,
+                            directory_path=directory_path(file_directory_id),
                         )
                     )
 
-                return KnowledgeFileListResponse(items=files, total=total)
+                return KnowledgeFileListResponse(
+                    items=files,
+                    directories=self.get_directories(
+                        knowledge_id, parent_id=directory_id, db=db
+                    ),
+                    breadcrumbs=self.get_directory_breadcrumbs(
+                        knowledge_id, directory_id, db=db
+                    ),
+                    total=total,
+                )
         except Exception as e:
             print(e)
             return KnowledgeFileListResponse(items=[], total=0)
@@ -627,6 +723,7 @@ class KnowledgeTable:
         knowledge_id: str,
         file_id: str,
         user_id: str,
+        directory_id: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> Optional[KnowledgeFileModel]:
         with get_db_context(db) as db:
@@ -635,6 +732,7 @@ class KnowledgeTable:
                     "id": str(uuid.uuid4()),
                     "knowledge_id": knowledge_id,
                     "file_id": file_id,
+                    "directory_id": directory_id,
                     "user_id": user_id,
                     "created_at": int(time.time()),
                     "updated_at": int(time.time()),
@@ -688,6 +786,8 @@ class KnowledgeTable:
             with get_db_context(db) as db:
                 # Delete all knowledge_file entries for this knowledge_id
                 db.query(KnowledgeFile).filter_by(knowledge_id=id).delete()
+                # The directory tree goes with the files it organised
+                db.query(KnowledgeDirectory).filter_by(knowledge_id=id).delete()
                 db.commit()
 
                 # Update the knowledge entry's updated_at timestamp
@@ -751,6 +851,8 @@ class KnowledgeTable:
         try:
             with get_db_context(db) as db:
                 AccessGrants.revoke_all_access("knowledge", id, db=db)
+                # Removed explicitly: SQLite does not enforce ON DELETE CASCADE here.
+                db.query(KnowledgeDirectory).filter_by(knowledge_id=id).delete()
                 db.query(Knowledge).filter_by(id=id).delete()
                 db.commit()
                 return True
@@ -763,11 +865,319 @@ class KnowledgeTable:
                 knowledge_ids = [row[0] for row in db.query(Knowledge.id).all()]
                 for knowledge_id in knowledge_ids:
                     AccessGrants.revoke_all_access("knowledge", knowledge_id, db=db)
+                db.query(KnowledgeDirectory).delete()
                 db.query(Knowledge).delete()
                 db.commit()
 
                 return True
             except Exception:
+                return False
+
+    # Directory CRUD
+
+    def create_directory(
+        self,
+        knowledge_id: str,
+        name: str,
+        user_id: str,
+        parent_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> Optional[KnowledgeDirectoryModel]:
+        with get_db_context(db) as db:
+            try:
+                now = int(time.time())
+                directory = KnowledgeDirectory(
+                    id=str(uuid.uuid4()),
+                    knowledge_id=knowledge_id,
+                    parent_id=parent_id,
+                    name=name,
+                    user_id=user_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                db.add(directory)
+                db.commit()
+                db.refresh(directory)
+                return KnowledgeDirectoryModel.model_validate(directory)
+            except Exception as e:
+                log.exception(e)
+                return None
+
+    def has_directory_with_name(
+        self,
+        knowledge_id: str,
+        parent_id: Optional[str],
+        name: str,
+        exclude_directory_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """Return True if a sibling directory already uses this name (case-insensitive).
+
+        The unique constraint cannot be relied on for this: NULL parent_ids
+        compare as distinct, so it never fires for root-level directories.
+        """
+        with get_db_context(db) as db:
+            query = db.query(KnowledgeDirectory.id).filter(
+                KnowledgeDirectory.knowledge_id == knowledge_id,
+                func.lower(KnowledgeDirectory.name) == name.lower(),
+            )
+            if parent_id:
+                query = query.filter(KnowledgeDirectory.parent_id == parent_id)
+            else:
+                query = query.filter(KnowledgeDirectory.parent_id.is_(None))
+            if exclude_directory_id:
+                query = query.filter(KnowledgeDirectory.id != exclude_directory_id)
+            return query.first() is not None
+
+    def get_directories(
+        self,
+        knowledge_id: str,
+        parent_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> list[KnowledgeDirectoryModel]:
+        """List directories at a given level (parent_id=None for root)."""
+        with get_db_context(db) as db:
+            query = db.query(KnowledgeDirectory).filter(
+                KnowledgeDirectory.knowledge_id == knowledge_id
+            )
+            if parent_id:
+                query = query.filter(KnowledgeDirectory.parent_id == parent_id)
+            else:
+                query = query.filter(KnowledgeDirectory.parent_id.is_(None))
+
+            directories = query.order_by(KnowledgeDirectory.name.asc()).all()
+            return [KnowledgeDirectoryModel.model_validate(d) for d in directories]
+
+    def get_all_directories(
+        self,
+        knowledge_id: str,
+        db: Optional[Session] = None,
+    ) -> list[KnowledgeDirectoryModel]:
+        """Get ALL directories for a KB (no parent filter). Used for path building."""
+        with get_db_context(db) as db:
+            directories = (
+                db.query(KnowledgeDirectory)
+                .filter(KnowledgeDirectory.knowledge_id == knowledge_id)
+                .order_by(KnowledgeDirectory.name.asc())
+                .all()
+            )
+            return [KnowledgeDirectoryModel.model_validate(d) for d in directories]
+
+    def get_directory_by_id(
+        self, directory_id: str, db: Optional[Session] = None
+    ) -> Optional[KnowledgeDirectoryModel]:
+        with get_db_context(db) as db:
+            directory = db.query(KnowledgeDirectory).filter_by(id=directory_id).first()
+            return (
+                KnowledgeDirectoryModel.model_validate(directory) if directory else None
+            )
+
+    def get_directory_breadcrumbs(
+        self,
+        knowledge_id: str,
+        directory_id: Optional[str],
+        db: Optional[Session] = None,
+    ) -> list[KnowledgeDirectoryModel]:
+        """Walk up the parent chain to build breadcrumbs (root first)."""
+        if not directory_id:
+            return []
+
+        with get_db_context(db) as db:
+            breadcrumbs = []
+            current_id = directory_id
+            seen = set()
+
+            while current_id and current_id not in seen:
+                seen.add(current_id)
+                # Scoped by knowledge base so a caller-supplied id cannot walk another one's tree.
+                directory = (
+                    db.query(KnowledgeDirectory)
+                    .filter_by(id=current_id, knowledge_id=knowledge_id)
+                    .first()
+                )
+                if not directory:
+                    break
+                breadcrumbs.append(KnowledgeDirectoryModel.model_validate(directory))
+                current_id = directory.parent_id
+
+            breadcrumbs.reverse()  # root first
+            return breadcrumbs
+
+    def _get_directory_subtree_ids(self, directory_id: str, db: Session) -> list[str]:
+        """Ids of a directory and every directory below it."""
+        directory_ids = [directory_id]
+        seen = {directory_id}
+        for parent_id in directory_ids:
+            rows = db.query(KnowledgeDirectory.id).filter_by(parent_id=parent_id).all()
+            for (child_id,) in rows:
+                if child_id not in seen:
+                    seen.add(child_id)
+                    directory_ids.append(child_id)
+        return directory_ids
+
+    def _is_directory_in_subtree(
+        self, directory_id: str, ancestor_id: str, db: Session
+    ) -> bool:
+        current = directory_id
+        seen = set()
+        while current and current not in seen:
+            if current == ancestor_id:
+                return True
+            seen.add(current)
+            row = db.query(KnowledgeDirectory.parent_id).filter_by(id=current).first()
+            current = row[0] if row else None
+        return False
+
+    def is_directory_in_subtree(
+        self,
+        directory_id: str,
+        ancestor_id: str,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """Whether directory_id is ancestor_id itself or sits anywhere below it."""
+        with get_db_context(db) as db:
+            return self._is_directory_in_subtree(directory_id, ancestor_id, db)
+
+    def update_directory(
+        self,
+        directory_id: str,
+        name: Optional[str] = None,
+        parent_id: Optional[str] = "__unset__",
+        db: Optional[Session] = None,
+    ) -> Optional[KnowledgeDirectoryModel]:
+        """Rename and/or move a directory in one transaction.
+
+        parent_id='__unset__' leaves the parent alone, None moves the directory
+        to the root. Returns None when the directory is missing or the move
+        would put it inside itself.
+        """
+        with get_db_context(db) as db:
+            try:
+                directory = (
+                    db.query(KnowledgeDirectory).filter_by(id=directory_id).first()
+                )
+                if not directory:
+                    return None
+
+                values = {}
+
+                if parent_id != "__unset__":
+                    new_parent_id = parent_id or None
+                    if new_parent_id:
+                        # Lock the knowledge base so concurrent moves cannot both pass the cycle check
+                        db.query(Knowledge).filter_by(
+                            id=directory.knowledge_id
+                        ).update(
+                            {"updated_at": Knowledge.updated_at},
+                            synchronize_session=False,
+                        )
+                        if self._is_directory_in_subtree(
+                            new_parent_id, directory_id, db
+                        ):
+                            db.rollback()
+                            return None  # Would create a cycle
+                    values["parent_id"] = new_parent_id
+
+                if name is not None:
+                    values["name"] = name
+
+                if values:
+                    values["updated_at"] = int(time.time())
+                    db.query(KnowledgeDirectory).filter_by(id=directory_id).update(
+                        values, synchronize_session=False
+                    )
+                db.commit()
+
+                return self.get_directory_by_id(directory_id, db=db)
+            except Exception as e:
+                log.exception(e)
+                db.rollback()
+                return None
+
+    def delete_directory(
+        self,
+        directory_id: str,
+        move_files_to_parent: bool = True,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """
+        Delete a directory and every directory below it.
+        - If move_files_to_parent=True: contained files move to the parent dir (or root)
+        - If move_files_to_parent=False: contained files are removed from the knowledge base
+        """
+        with get_db_context(db) as db:
+            try:
+                directory = (
+                    db.query(KnowledgeDirectory).filter_by(id=directory_id).first()
+                )
+                if not directory:
+                    return False
+
+                directory_ids = self._get_directory_subtree_ids(directory_id, db)
+                files = db.query(KnowledgeFile).filter(
+                    KnowledgeFile.knowledge_id == directory.knowledge_id,
+                    KnowledgeFile.directory_id.in_(directory_ids),
+                )
+
+                if move_files_to_parent:
+                    files.update(
+                        {"directory_id": directory.parent_id},
+                        synchronize_session=False,
+                    )
+                else:
+                    files.delete(synchronize_session=False)
+
+                # Subdirectories are removed explicitly rather than through
+                # ON DELETE CASCADE, which SQLite does not enforce here.
+                db.query(KnowledgeDirectory).filter(
+                    KnowledgeDirectory.id.in_(directory_ids)
+                ).delete(synchronize_session=False)
+                db.commit()
+                return True
+            except Exception as e:
+                log.exception(e)
+                db.rollback()
+                return False
+
+    def get_files_by_id_and_directory_id(
+        self,
+        knowledge_id: str,
+        directory_id: str,
+        db: Optional[Session] = None,
+    ) -> list[FileModel]:
+        """Get all files in a directory and its subdirectories."""
+        with get_db_context(db) as db:
+            directory_ids = self._get_directory_subtree_ids(directory_id, db)
+            files = (
+                db.query(File)
+                .join(KnowledgeFile, File.id == KnowledgeFile.file_id)
+                .filter(KnowledgeFile.knowledge_id == knowledge_id)
+                .filter(KnowledgeFile.directory_id.in_(directory_ids))
+                .all()
+            )
+            return [FileModel.model_validate(file) for file in files]
+
+    def move_file_to_directory(
+        self,
+        knowledge_id: str,
+        file_id: str,
+        directory_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """Move a file to a different directory within the same KB."""
+        with get_db_context(db) as db:
+            try:
+                db.query(KnowledgeFile).filter_by(
+                    knowledge_id=knowledge_id, file_id=file_id
+                ).update(
+                    {"directory_id": directory_id, "updated_at": int(time.time())},
+                    synchronize_session=False,
+                )
+                db.commit()
+                return True
+            except Exception as e:
+                log.exception(e)
+                db.rollback()
                 return False
 
 

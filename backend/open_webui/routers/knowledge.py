@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from open_webui.internal.db import get_session
 from open_webui.models.groups import Groups
 from open_webui.models.knowledge import (
+    KnowledgeDirectoryModel,
     KnowledgeFile,
     KnowledgeFileListResponse,
     Knowledges,
@@ -119,6 +120,25 @@ def _get_file_counts(db: Session, knowledge_base_ids: list[str]) -> dict:
         .all()
     )
     return dict(counts)
+
+
+def _verify_directory_in_knowledge(
+    id: str,
+    directory_id: Optional[str],
+    db: Session,
+    detail: str = ERROR_MESSAGES.KNOWLEDGE_DIRECTORY_NOT_FOUND,
+):
+    """Verify a caller-supplied directory belongs to the knowledge base in the URL. Unset means the root level."""
+    if not directory_id:
+        return None
+
+    directory = Knowledges.get_directory_by_id(directory_id, db=db)
+    if not directory or directory.knowledge_id != id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+        )
+    return directory
 
 
 @router.get("/", response_model=KnowledgeAccessListResponse)
@@ -606,6 +626,10 @@ async def get_knowledge_files_by_id(
     view_option: Optional[str] = None,
     order_by: Optional[str] = None,
     direction: Optional[str] = None,
+    directory_id: Optional[str] = Query(
+        None,
+        description="Filter by directory ID. Pass an empty string for the root level, omit to list every directory.",
+    ),
     page: Optional[int] = 1,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
@@ -648,6 +672,9 @@ async def get_knowledge_files_by_id(
         filter["order_by"] = order_by
     if direction:
         filter["direction"] = direction
+    # directory_id present in filter = scope to that directory (None = root level)
+    if directory_id is not None:
+        filter["directory_id"] = directory_id if directory_id else None
 
     return Knowledges.search_files_by_id(
         id, user.id, filter=filter, skip=skip, limit=limit, db=db
@@ -661,6 +688,7 @@ async def get_knowledge_files_by_id(
 
 class KnowledgeFileIdForm(BaseModel):
     file_id: str
+    directory_id: Optional[str] = None
 
 
 @router.post("/{id}/file/add", response_model=Optional[KnowledgeFilesResponse])
@@ -693,6 +721,8 @@ def add_file_to_knowledge_by_id(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
+
+    _verify_directory_in_knowledge(id, form_data.directory_id, db)
 
     file = Files.get_file_by_id(form_data.file_id, db=db)
     if not file:
@@ -740,7 +770,11 @@ def add_file_to_knowledge_by_id(
 
         # Add file to knowledge base
         Knowledges.add_file_to_knowledge_by_id(
-            knowledge_id=id, file_id=form_data.file_id, user_id=user.id, db=db
+            knowledge_id=id,
+            file_id=form_data.file_id,
+            user_id=user.id,
+            directory_id=form_data.directory_id or None,
+            db=db,
         )
     except Exception as e:
         log.debug(e)
@@ -1101,6 +1135,9 @@ async def add_files_to_knowledge_batch(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
+    for directory_id in {form.directory_id for form in form_data if form.directory_id}:
+        _verify_directory_in_knowledge(id, directory_id, db)
+
     # Batch-fetch all files to avoid N+1 queries
     log.info(f"files/batch/add - {len(form_data)} files")
     file_ids = [form.file_id for form in form_data]
@@ -1145,9 +1182,14 @@ async def add_files_to_knowledge_batch(
 
     # Only add files that were successfully processed
     successful_file_ids = [r.file_id for r in result.results if r.status == "completed"]
+    directory_ids = {form.file_id: form.directory_id or None for form in form_data}
     for file_id in successful_file_ids:
         Knowledges.add_file_to_knowledge_by_id(
-            knowledge_id=id, file_id=file_id, user_id=user.id, db=db
+            knowledge_id=id,
+            file_id=file_id,
+            user_id=user.id,
+            directory_id=directory_ids.get(file_id),
+            db=db,
         )
 
     # If there were any errors, include them in the response
@@ -1221,3 +1263,258 @@ async def export_knowledge_by_id(
         media_type="application/zip",
         headers={"Content-Disposition": content_disposition},
     )
+
+
+############################
+# Directory endpoints
+############################
+
+
+class KnowledgeDirectoryCreateForm(BaseModel):
+    name: str
+    parent_id: Optional[str] = None
+
+
+class KnowledgeDirectoryUpdateForm(BaseModel):
+    name: Optional[str] = None
+    # '__unset__' leaves the parent alone, None moves the directory to the root
+    parent_id: Optional[str] = "__unset__"
+
+
+class KnowledgeFileMoveForm(BaseModel):
+    file_id: str
+    directory_id: Optional[str] = None
+
+
+def _verify_knowledge_write_access(id: str, user, db: Session):
+    """Verify the user has write access to the knowledge base. Returns the knowledge model."""
+    knowledge = Knowledges.get_knowledge_by_id(id=id, db=db)
+    if not knowledge:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+    if (
+        knowledge.user_id != user.id
+        and not AccessGrants.has_access(
+            user_id=user.id,
+            resource_type="knowledge",
+            resource_id=knowledge.id,
+            permission="write",
+            db=db,
+        )
+        and user.role != "admin"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+    return knowledge
+
+
+def _normalize_directory_name(name: Optional[str]) -> str:
+    """Trim a directory name and reject ones that cannot be shown as a path segment."""
+    name = (name or "").strip()
+    if not name or len(name) > 255 or "/" in name or "\\" in name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ERROR_MESSAGES.KNOWLEDGE_DIRECTORY_NAME_INVALID,
+        )
+    return name
+
+
+def _verify_directory_name_available(
+    id: str,
+    parent_id: Optional[str],
+    name: str,
+    db: Session,
+    exclude_directory_id: Optional[str] = None,
+):
+    if Knowledges.has_directory_with_name(
+        knowledge_id=id,
+        parent_id=parent_id,
+        name=name,
+        exclude_directory_id=exclude_directory_id,
+        db=db,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ERROR_MESSAGES.KNOWLEDGE_DIRECTORY_NAME_TAKEN,
+        )
+
+
+@router.post("/{id}/dirs/create", response_model=KnowledgeDirectoryModel)
+def create_knowledge_directory(
+    id: str,
+    form_data: KnowledgeDirectoryCreateForm,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+):
+    _verify_knowledge_write_access(id, user, db)
+
+    parent_id = form_data.parent_id or None
+    _verify_directory_in_knowledge(id, parent_id, db)
+
+    name = _normalize_directory_name(form_data.name)
+    _verify_directory_name_available(id, parent_id, name, db)
+
+    directory = Knowledges.create_directory(
+        knowledge_id=id,
+        name=name,
+        user_id=user.id,
+        parent_id=parent_id,
+        db=db,
+    )
+    if not directory:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ERROR_MESSAGES.DEFAULT("创建目录失败"),
+        )
+    return directory
+
+
+@router.post("/{id}/dirs/{dir_id}/update", response_model=KnowledgeDirectoryModel)
+def update_knowledge_directory(
+    id: str,
+    dir_id: str,
+    form_data: KnowledgeDirectoryUpdateForm,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+):
+    _verify_knowledge_write_access(id, user, db)
+    directory = _verify_directory_in_knowledge(
+        id, dir_id, db, detail=ERROR_MESSAGES.NOT_FOUND
+    )
+
+    name = (
+        _normalize_directory_name(form_data.name)
+        if form_data.name is not None
+        else None
+    )
+
+    moving = form_data.parent_id != "__unset__"
+    parent_id = (form_data.parent_id or None) if moving else directory.parent_id
+
+    if moving and parent_id:
+        _verify_directory_in_knowledge(id, parent_id, db)
+        if Knowledges.is_directory_in_subtree(parent_id, dir_id, db=db):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=ERROR_MESSAGES.KNOWLEDGE_DIRECTORY_MOVE_INVALID,
+            )
+
+    if moving or name is not None:
+        # The name has to be free among the siblings the directory ends up with
+        _verify_directory_name_available(
+            id,
+            parent_id,
+            name if name is not None else directory.name,
+            db,
+            exclude_directory_id=dir_id,
+        )
+
+    result = Knowledges.update_directory(
+        directory_id=dir_id,
+        name=name,
+        parent_id=parent_id if moving else "__unset__",
+        db=db,
+    )
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ERROR_MESSAGES.DEFAULT("更新目录失败"),
+        )
+    return result
+
+
+@router.delete("/{id}/dirs/{dir_id}/delete")
+def delete_knowledge_directory(
+    id: str,
+    dir_id: str,
+    move_files: bool = Query(
+        True,
+        description="If true, move contained files to the parent directory. If false, delete them.",
+    ),
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+):
+    _verify_knowledge_write_access(id, user, db)
+    _verify_directory_in_knowledge(id, dir_id, db, detail=ERROR_MESSAGES.NOT_FOUND)
+
+    # Collect before delete_directory drops the KnowledgeFile rows
+    files = (
+        []
+        if move_files
+        else Knowledges.get_files_by_id_and_directory_id(id, dir_id, db=db)
+    )
+
+    success = Knowledges.delete_directory(
+        directory_id=dir_id,
+        move_files_to_parent=move_files,
+        db=db,
+    )
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=ERROR_MESSAGES.DEFAULT("删除目录失败"),
+        )
+
+    # Without this the files would vanish from the listing while a model kept
+    # retrieving and citing their text. Mirrors remove_file_from_knowledge_by_id.
+    for file in files:
+        try:
+            VECTOR_DB_CLIENT.delete(collection_name=id, filter={"file_id": file.id})
+            if file.hash:
+                VECTOR_DB_CLIENT.delete(collection_name=id, filter={"hash": file.hash})
+        except Exception as e:
+            log.debug("This was most likely caused by bypassing embedding processing")
+            log.debug(e)
+
+        # A file another knowledge base still holds is only unlinked from this one
+        if Knowledges.get_knowledges_by_file_id(file.id, db=db):
+            continue
+
+        try:
+            file_collection = f"file-{file.id}"
+            if VECTOR_DB_CLIENT.has_collection(collection_name=file_collection):
+                VECTOR_DB_CLIENT.delete_collection(collection_name=file_collection)
+        except Exception as e:
+            log.debug("This was most likely caused by bypassing embedding processing")
+            log.debug(e)
+
+        Files.delete_file_by_id(file.id, db=db)
+
+    return {"status": True}
+
+
+@router.post("/{id}/file/move")
+def move_file_in_knowledge(
+    id: str,
+    form_data: KnowledgeFileMoveForm,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+):
+    _verify_knowledge_write_access(id, user, db)
+
+    # Verify file belongs to this knowledge base
+    if not Knowledges.has_file(knowledge_id=id, file_id=form_data.file_id, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
+    directory_id = form_data.directory_id or None
+    _verify_directory_in_knowledge(id, directory_id, db)
+
+    success = Knowledges.move_file_to_directory(
+        knowledge_id=id,
+        file_id=form_data.file_id,
+        directory_id=directory_id,
+        db=db,
+    )
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=ERROR_MESSAGES.DEFAULT("移动文件失败"),
+        )
+    return {"status": True}

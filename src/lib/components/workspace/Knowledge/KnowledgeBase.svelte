@@ -32,7 +32,11 @@
 		updateFileFromKnowledgeById,
 		updateKnowledgeById,
 		updateKnowledgeAccessGrants,
-		searchKnowledgeFilesById
+		searchKnowledgeFilesById,
+		createKnowledgeDirectory,
+		updateKnowledgeDirectory,
+		deleteKnowledgeDirectory,
+		moveFileInKnowledge
 	} from '$lib/apis/knowledge';
 	import { processWeb, processYoutubeVideo } from '$lib/apis/retrieval';
 
@@ -44,8 +48,11 @@
 
 	import AddContentMenu from './KnowledgeBase/AddContentMenu.svelte';
 	import AddTextContentModal from './KnowledgeBase/AddTextContentModal.svelte';
+	import NewDirectoryModal from './KnowledgeBase/NewDirectoryModal.svelte';
+	import KnowledgeBreadcrumbs from './KnowledgeBase/KnowledgeBreadcrumbs.svelte';
 
 	import SyncConfirmDialog from '../../common/ConfirmDialog.svelte';
+	import ConfirmDialog from '../../common/ConfirmDialog.svelte';
 	import Drawer from '$lib/components/common/Drawer.svelte';
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
@@ -73,6 +80,7 @@
 
 	let showAddWebpageModal = false;
 	let showAddTextContentModal = false;
+	let showNewDirectoryModal = false;
 
 	let showSyncConfirmModal = false;
 	let showAccessControlModal = false;
@@ -111,6 +119,18 @@
 	let fileItems = null;
 	let fileItemsTotal = null;
 
+	// Directory state (null = root level)
+	let currentDirectoryId: string | null = null;
+	let directoryItems = [];
+	let breadcrumbs = [];
+
+	let showDeleteDirectoryConfirm = false;
+	let pendingDeleteDirectory: { id: string; name: string } | null = null;
+	let deleteDirectoryContents = true;
+
+	// Only the latest listing request may update the view
+	let itemsRequestId = 0;
+
 	const reset = () => {
 		currentPage = 1;
 	};
@@ -135,7 +155,8 @@
 		viewOption !== undefined &&
 		sortKey !== undefined &&
 		direction !== undefined &&
-		currentPage !== undefined
+		currentPage !== undefined &&
+		currentDirectoryId !== undefined
 	) {
 		getItemsPage();
 	}
@@ -152,12 +173,17 @@
 	const getItemsPage = async () => {
 		if (knowledgeId === null) return;
 
+		const requestId = ++itemsRequestId;
+
 		fileItems = null;
 		fileItemsTotal = null;
 
 		if (sortKey === null) {
 			direction = null;
 		}
+
+		// A search covers the whole knowledge base, browsing only the current directory
+		const searching = !!query;
 
 		const res = await searchKnowledgeFilesById(
 			localStorage.token,
@@ -166,14 +192,28 @@
 			viewOption,
 			sortKey,
 			direction,
-			currentPage
+			currentPage,
+			searching ? undefined : currentDirectoryId
 		).catch(() => {
 			return null;
 		});
 
+		// A newer request was made meanwhile, e.g. another directory was opened
+		if (requestId !== itemsRequestId) return res;
+
 		if (res) {
+			if (!searching && currentDirectoryId !== null && (res.breadcrumbs ?? []).length === 0) {
+				// The directory is gone (deleted from another session): fall back to the root level
+				currentDirectoryId = null;
+				return res;
+			}
+
 			fileItems = res.items;
 			fileItemsTotal = res.total;
+			directoryItems = searching ? [] : (res.directories ?? []);
+			if (!searching) {
+				breadcrumbs = res.breadcrumbs ?? [];
+			}
 		}
 		return res;
 	};
@@ -199,6 +239,10 @@
 		if (!Array.isArray(urls)) {
 			urls = [urls];
 		}
+
+		// Captured up front so the pages land where they were added from,
+		// even if another directory is opened while they are processed
+		const directoryId = currentDirectoryId;
 
 		const newFileItems = urls.map((url) => ({
 			type: 'file',
@@ -241,7 +285,8 @@
 
 					if (uploadedFile) {
 						console.log(uploadedFile);
-						fileItems = fileItems.map((item) => {
+						// fileItems is null while the listing reloads, e.g. after opening another directory
+						fileItems = (fileItems ?? []).map((item) => {
 							if (item.itemId === fileItem.itemId) {
 								item.id = uploadedFile.id;
 							}
@@ -253,25 +298,27 @@
 							toast.warning(uploadedFile.error);
 							fileItems = fileItems.filter((file) => file.id !== uploadedFile.id);
 						} else {
-							await addFileHandler(uploadedFile.id);
+							await addFileHandler(uploadedFile.id, directoryId);
 						}
 					} else {
 						toast.error($i18n.t('Failed to upload file.'));
 					}
 				} else {
 					// remove the item from fileItems
-					fileItems = fileItems.filter((item) => item.itemId !== fileItem.itemId);
+					fileItems = (fileItems ?? []).filter((item) => item.itemId !== fileItem.itemId);
 					toast.error($i18n.t('Failed to process URL: {{url}}', { url: fileItem.url }));
 				}
 			} catch (e) {
 				// remove the item from fileItems
-				fileItems = fileItems.filter((item) => item.itemId !== fileItem.itemId);
+				fileItems = (fileItems ?? []).filter((item) => item.itemId !== fileItem.itemId);
 				toast.error(`${e}`);
 			}
 		}
 	};
 
-	const uploadFileHandler = async (file) => {
+	// directoryId defaults to the directory open when the upload starts; batch
+	// callers pass it explicitly so every file of the batch lands in the same place
+	const uploadFileHandler = async (file, directoryId: string | null = currentDirectoryId) => {
 		console.log(file);
 
 		const fileItem = {
@@ -327,7 +374,8 @@
 
 			if (uploadedFile) {
 				console.log(uploadedFile);
-				fileItems = fileItems.map((item) => {
+				// fileItems is null while the listing reloads, e.g. after opening another directory
+				fileItems = (fileItems ?? []).map((item) => {
 					if (item.itemId === fileItem.itemId) {
 						item.id = uploadedFile.id;
 					}
@@ -339,7 +387,7 @@
 					toast.warning(uploadedFile.error);
 					fileItems = fileItems.filter((file) => file.id !== uploadedFile.id);
 				} else {
-					await addFileHandler(uploadedFile.id);
+					await addFileHandler(uploadedFile.id, directoryId);
 				}
 			} else {
 				toast.error($i18n.t('Failed to upload file.'));
@@ -349,17 +397,17 @@
 		}
 	};
 
-	const uploadDirectoryHandler = async () => {
+	const uploadDirectoryHandler = async (directoryId: string | null = currentDirectoryId) => {
 		// Check if File System Access API is supported
 		const isFileSystemAccessSupported = 'showDirectoryPicker' in window;
 
 		try {
 			if (isFileSystemAccessSupported) {
 				// Modern browsers (Chrome, Edge) implementation
-				await handleModernBrowserUpload();
+				await handleModernBrowserUpload(directoryId);
 			} else {
 				// Firefox fallback
-				await handleFirefoxUpload();
+				await handleFirefoxUpload(directoryId);
 			}
 		} catch (error) {
 			handleUploadError(error);
@@ -372,7 +420,7 @@
 	};
 
 	// Modern browsers implementation using File System Access API
-	const handleModernBrowserUpload = async () => {
+	const handleModernBrowserUpload = async (directoryId: string | null = currentDirectoryId) => {
 		const dirHandle = await window.showDirectoryPicker();
 		let totalFiles = 0;
 		let uploadedFiles = 0;
@@ -421,7 +469,7 @@
 					const file = await entry.getFile();
 					const fileWithPath = new File([file], entryPath, { type: file.type });
 
-					await uploadFileHandler(fileWithPath);
+					await uploadFileHandler(fileWithPath, directoryId);
 					uploadedFiles++;
 					updateProgress();
 				} else if (entry.kind === 'directory') {
@@ -448,7 +496,7 @@
 	};
 
 	// Firefox fallback implementation using traditional file input
-	const handleFirefoxUpload = async () => {
+	const handleFirefoxUpload = async (directoryId: string | null = currentDirectoryId) => {
 		return new Promise((resolve, reject) => {
 			const input = document.createElement('input');
 			input.type = 'file';
@@ -494,7 +542,7 @@
 							const relativePath = file.webkitRelativePath || file.name;
 							const fileWithPath = new File([file], relativePath, { type: file.type });
 
-							await uploadFileHandler(fileWithPath);
+							await uploadFileHandler(fileWithPath, directoryId);
 							uploadedFiles++;
 							updateProgress();
 						}
@@ -528,35 +576,161 @@
 
 	// Helper function to maintain file paths within zip
 	const syncDirectoryHandler = async () => {
-		if (fileItems.length > 0) {
+		// Content inside directories counts too, not only the files listed at this level
+		if (
+			(fileItems?.length ?? 0) > 0 ||
+			directoryItems.length > 0 ||
+			currentDirectoryId !== null
+		) {
 			const res = await resetKnowledgeById(localStorage.token, id).catch((e) => {
 				toast.error(`${e}`);
 			});
 
 			if (res) {
+				// The reset removed every directory, so the sync starts over from the root
 				fileItems = [];
+				directoryItems = [];
+				breadcrumbs = [];
+				currentDirectoryId = null;
 				toast.success($i18n.t('Knowledge reset successfully.'));
 
 				// Upload directory
-				uploadDirectoryHandler();
+				uploadDirectoryHandler(null);
 			}
 		} else {
-			uploadDirectoryHandler();
+			uploadDirectoryHandler(null);
 		}
 	};
 
-	const addFileHandler = async (fileId) => {
-		const res = await addFileToKnowledgeById(localStorage.token, id, fileId).catch((e) => {
-			toast.error(`${e}`);
-			return null;
-		});
+	const addFileHandler = async (fileId, directoryId: string | null = currentDirectoryId) => {
+		const res = await addFileToKnowledgeById(localStorage.token, id, fileId, directoryId).catch(
+			(e) => {
+				toast.error(`${e}`);
+				return null;
+			}
+		);
 
 		if (res) {
 			toast.success($i18n.t('File added successfully.'));
 			init();
 		} else {
 			toast.error($i18n.t('Failed to add file.'));
-			fileItems = fileItems.filter((file) => file.id !== fileId);
+			fileItems = (fileItems ?? []).filter((file) => file.id !== fileId);
+		}
+	};
+
+	// Directory handlers
+	const navigateToDirectory = (directoryId: string | null) => {
+		if (directoryId === currentDirectoryId) return;
+
+		selectedFileId = null;
+		selectedFile = null;
+		currentPage = 1;
+		// The listing reloads through the reactive block watching currentDirectoryId
+		currentDirectoryId = directoryId;
+	};
+
+	const createDirectoryHandler = async (name: string) => {
+		const res = await createKnowledgeDirectory(
+			localStorage.token,
+			knowledge.id,
+			name,
+			currentDirectoryId
+		).catch((e) => {
+			toast.error(`${e}`);
+			return null;
+		});
+
+		if (res) {
+			toast.success($i18n.t('Directory created.'));
+			getItemsPage();
+		}
+	};
+
+	const renameDirectoryHandler = async (dirId: string, name: string) => {
+		const res = await updateKnowledgeDirectory(localStorage.token, knowledge.id, dirId, {
+			name
+		}).catch((e) => {
+			toast.error(`${e}`);
+			return null;
+		});
+
+		if (res) {
+			toast.success($i18n.t('Directory renamed.'));
+			getItemsPage();
+		}
+	};
+
+	const confirmDeleteDirectory = (dirId: string) => {
+		const directory = directoryItems.find((dir) => dir.id === dirId);
+		if (!directory) return;
+
+		pendingDeleteDirectory = { id: directory.id, name: directory.name };
+		deleteDirectoryContents = true;
+		showDeleteDirectoryConfirm = true;
+	};
+
+	const deleteDirectoryHandler = async (moveFiles: boolean) => {
+		if (!pendingDeleteDirectory) return;
+
+		const res = await deleteKnowledgeDirectory(
+			localStorage.token,
+			knowledge.id,
+			pendingDeleteDirectory.id,
+			moveFiles
+		).catch((e) => {
+			toast.error(`${e}`);
+			return null;
+		});
+
+		if (res) {
+			toast.success($i18n.t('Directory deleted.'));
+			getItemsPage();
+		}
+		pendingDeleteDirectory = null;
+	};
+
+	const moveFileToDirectoryHandler = async (fileId: string, directoryId: string | null) => {
+		// Dropped back where it already is, e.g. on the breadcrumb of the open directory
+		const file = (fileItems ?? []).find((item) => item.id === fileId);
+		if (file && (file.directory_id ?? null) === directoryId) return;
+
+		const res = await moveFileInKnowledge(
+			localStorage.token,
+			knowledge.id,
+			fileId,
+			directoryId
+		).catch((e) => {
+			toast.error(`${e}`);
+			return null;
+		});
+
+		if (res) {
+			toast.success($i18n.t('File moved.'));
+			if (selectedFileId === fileId) {
+				selectedFileId = null;
+				selectedFile = null;
+			}
+			getItemsPage();
+		}
+	};
+
+	const moveDirectoryHandler = async (dirId: string, targetParentId: string | null) => {
+		if (dirId === targetParentId) return;
+
+		const directory = directoryItems.find((dir) => dir.id === dirId);
+		if (directory && (directory.parent_id ?? null) === targetParentId) return;
+
+		const res = await updateKnowledgeDirectory(localStorage.token, knowledge.id, dirId, {
+			parent_id: targetParentId
+		}).catch((e) => {
+			toast.error(`${e}`);
+			return null;
+		});
+
+		if (res) {
+			toast.success($i18n.t('Directory moved.'));
+			getItemsPage();
 		}
 	};
 
@@ -675,12 +849,15 @@
 			return;
 		}
 
+		// Everything dropped goes to the directory that was open at the time of the drop
+		const directoryId = currentDirectoryId;
+
 		const handleUploadingFileFolder = (items) => {
 			for (const item of items) {
 				if (item.isFile) {
 					item.file((file) => {
 						if (isAllowedFile(file.name)) {
-							uploadFileHandler(file);
+							uploadFileHandler(file, directoryId);
 						} else {
 							toast.warning($i18n.t('Skipped unsupported file: {{name}}', { name: file.name }));
 						}
@@ -702,7 +879,7 @@
 				} else {
 					const file = item.getAsFile();
 					if (file && isAllowedFile(file.name)) {
-						uploadFileHandler(file);
+						uploadFileHandler(file, directoryId);
 					} else if (file) {
 						toast.warning($i18n.t('Skipped unsupported file: {{name}}', { name: file.name }));
 					}
@@ -826,6 +1003,44 @@
 	}}
 />
 
+<NewDirectoryModal
+	bind:show={showNewDirectoryModal}
+	on:submit={(e) => {
+		createDirectoryHandler(e.detail.name);
+	}}
+/>
+
+<ConfirmDialog
+	bind:show={showDeleteDirectoryConfirm}
+	title={$i18n.t('Delete directory?')}
+	on:confirm={() => {
+		deleteDirectoryHandler(!deleteDirectoryContents);
+	}}
+	on:cancel={() => {
+		pendingDeleteDirectory = null;
+	}}
+>
+	<div class="text-sm text-gray-500 flex-1">
+		{$i18n.t('Are you sure you want to delete the directory "{{name}}"?', {
+			name: pendingDeleteDirectory?.name ?? ''
+		})}
+	</div>
+
+	<label class="flex items-center gap-2 mt-3 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
+		<input type="checkbox" bind:checked={deleteDirectoryContents} />
+		<span>{$i18n.t('Delete all contents inside this directory')}</span>
+	</label>
+	<div class="mt-1 text-xs text-gray-500">
+		{#if deleteDirectoryContents}
+			{$i18n.t('The files and subdirectories inside it will be deleted as well.')}
+		{:else}
+			{$i18n.t(
+				'Files inside it and its subdirectories will be moved to the parent directory.'
+			)}
+		{/if}
+	</div>
+</ConfirmDialog>
+
 <input
 	id="files-input"
 	bind:files={inputFiles}
@@ -835,8 +1050,9 @@
 	accept={ALLOWED_FILE_ACCEPT}
 	on:change={async () => {
 		if (inputFiles && inputFiles.length > 0) {
+			const directoryId = currentDirectoryId;
 			for (const file of inputFiles) {
-				await uploadFileHandler(file);
+				await uploadFileHandler(file, directoryId);
 			}
 
 			inputFiles = null;
@@ -975,6 +1191,8 @@
 							onUpload={(data) => {
 								if (data.type === 'directory') {
 									uploadDirectoryHandler();
+								} else if (data.type === 'new_directory') {
+									showNewDirectoryModal = true;
 								} else if (data.type === 'web') {
 									showAddWebpageModal = true;
 								} else if (data.type === 'text') {
@@ -1047,15 +1265,29 @@
 				</div>
 			</div>
 
+			{#if !query && currentDirectoryId !== null}
+				<div class="px-4 pt-2 shrink-0">
+					<KnowledgeBreadcrumbs
+						rootLabel={knowledge.name}
+						{breadcrumbs}
+						onNavigate={(dirId) => navigateToDirectory(dirId)}
+						onMoveFile={(fileId, dirId) => moveFileToDirectoryHandler(fileId, dirId)}
+						onMoveDir={(dirId, targetId) => moveDirectoryHandler(dirId, targetId)}
+					/>
+				</div>
+			{/if}
+
 			{#if fileItems !== null && fileItemsTotal !== null}
 				<div class="flex flex-row flex-1 min-h-0 gap-3 px-2.5 mt-2">
 					<div class="flex-1 flex min-h-0">
 						<div class="flex flex-col w-full rounded-lg min-h-0">
 							<div class="w-full flex-1 flex flex-col min-h-0">
-								{#if fileItems.length > 0}
+								{#if fileItems.length > 0 || directoryItems.length > 0}
 									<div class="flex-1 min-h-0 overflow-y-auto w-full scrollbar-hidden">
 										<Files
 											files={fileItems}
+											directories={directoryItems}
+											showDirectoryPath={!!query}
 											{knowledge}
 											{selectedFileId}
 											onClick={(fileId) => {
@@ -1076,6 +1308,13 @@
 
 												deleteFileHandler(fileId);
 											}}
+											onNavigateDirectory={(dirId) => navigateToDirectory(dirId)}
+											onRenameDirectory={(dirId, name) => renameDirectoryHandler(dirId, name)}
+											onDeleteDirectory={(dirId) => confirmDeleteDirectory(dirId)}
+											onMoveFileToDirectory={(fileId, dirId) =>
+												moveFileToDirectoryHandler(fileId, dirId)}
+											onMoveDirectoryToDirectory={(dirId, targetId) =>
+												moveDirectoryHandler(dirId, targetId)}
 										/>
 									</div>
 

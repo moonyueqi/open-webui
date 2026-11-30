@@ -2453,5 +2453,17 @@
 	"{{year}}年{{month}}月{{day}}日 {{weekday}}": "{{year}} 年 {{month}} 月 {{day}} 日 · 星期{{weekday}}",
 	"{{year}}年{{month}}月 第{{week}}周": "{{year}} 年 {{month}} 月 · 第 {{week}} 周",
 	"Week": "周",
-	"When": "时间"
+	"When": "时间",
+	"New directory": "新建目录",
+	"Directory name": "目录名称",
+	"Directory created.": "目录已创建",
+	"Directory renamed.": "目录已重命名",
+	"Directory moved.": "目录已移动",
+	"Directory deleted.": "目录已删除",
+	"File moved.": "文件已移动",
+	"Delete directory?": "删除此目录？",
+	"Are you sure you want to delete the directory \"{{name}}\"?": "您确认要删除目录“{{name}}”吗？",
+	"Delete all contents inside this directory": "同时删除此目录内的所有内容",
+	"The files and subdirectories inside it will be deleted as well.": "其中的文件和子目录将一并删除。",
+	"Files inside it and its subdirectories will be moved to the parent directory.": "此目录及其子目录中的文件将移到上一级目录。"
 }

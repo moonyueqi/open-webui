@@ -9,6 +9,7 @@
 	import ArrowUpCircle from '$lib/components/icons/ArrowUpCircle.svelte';
 	import BarsArrowUp from '$lib/components/icons/BarsArrowUp.svelte';
 	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import NewFolderAlt from '$lib/components/icons/NewFolderAlt.svelte';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 	const i18n = getContext('i18n');
 
@@ -59,6 +60,18 @@
 			align="end"
 			transition={flyAndScale}
 		>
+			<DropdownMenu.Item
+				class="select-none flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800  rounded-xl"
+				on:click={() => {
+					onUpload({ type: 'new_directory' });
+				}}
+			>
+				<NewFolderAlt />
+				<div class="flex items-center">{$i18n.t('New directory')}</div>
+			</DropdownMenu.Item>
+
+			<hr class="my-1 border-gray-100 dark:border-gray-800" />
+
 			<DropdownMenu.Item
 				class="select-none flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800  rounded-xl"
 				on:click={() => {
