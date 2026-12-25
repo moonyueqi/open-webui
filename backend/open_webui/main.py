@@ -89,6 +89,7 @@ from open_webui.routers import (
     memories,
     models,
     knowledge,
+    document_preprocessing,
     prompts,
     prompt_categories,
     evaluations,
@@ -270,6 +271,12 @@ from open_webui.config import (
     CHUNK_MIN_SIZE_TARGET,
     CHUNK_SIZE,
     CONTENT_EXTRACTION_ENGINE,
+    DOC_PREPROCESS_SERVICE_URL,
+    DOC_PREPROCESS_ENRICH_ENABLED,
+    DOC_PREPROCESS_ENRICH_BASE_URL,
+    DOC_PREPROCESS_ENRICH_API_KEY,
+    DOC_PREPROCESS_ENRICH_MODEL,
+    DOC_PREPROCESS_ENRICH_DEFAULT_REGION,
     DATALAB_MARKER_API_KEY,
     DATALAB_MARKER_API_BASE_URL,
     DATALAB_MARKER_ADDITIONAL_CONFIG,
@@ -716,7 +723,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Open WebUI",
+    title=WEBUI_NAME,
     docs_url="/docs" if ENV == "dev" else None,
     openapi_url="/openapi.json" if ENV == "dev" else None,
     redoc_url=None,
@@ -979,6 +986,14 @@ app.state.config.ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS = (
 app.state.config.ENABLE_WEB_LOADER_SSL_VERIFICATION = ENABLE_WEB_LOADER_SSL_VERIFICATION
 
 app.state.config.CONTENT_EXTRACTION_ENGINE = CONTENT_EXTRACTION_ENGINE
+app.state.config.DOC_PREPROCESS_SERVICE_URL = DOC_PREPROCESS_SERVICE_URL
+app.state.config.DOC_PREPROCESS_ENRICH_ENABLED = DOC_PREPROCESS_ENRICH_ENABLED
+app.state.config.DOC_PREPROCESS_ENRICH_BASE_URL = DOC_PREPROCESS_ENRICH_BASE_URL
+app.state.config.DOC_PREPROCESS_ENRICH_API_KEY = DOC_PREPROCESS_ENRICH_API_KEY
+app.state.config.DOC_PREPROCESS_ENRICH_MODEL = DOC_PREPROCESS_ENRICH_MODEL
+app.state.config.DOC_PREPROCESS_ENRICH_DEFAULT_REGION = (
+    DOC_PREPROCESS_ENRICH_DEFAULT_REGION
+)
 app.state.config.DATALAB_MARKER_API_KEY = DATALAB_MARKER_API_KEY
 app.state.config.DATALAB_MARKER_API_BASE_URL = DATALAB_MARKER_API_BASE_URL
 app.state.config.DATALAB_MARKER_ADDITIONAL_CONFIG = DATALAB_MARKER_ADDITIONAL_CONFIG
@@ -1563,6 +1578,11 @@ app.include_router(chats.router, prefix="/api/v1/chats", tags=["chats"])
 
 app.include_router(models.router, prefix="/api/v1/models", tags=["models"])
 app.include_router(knowledge.router, prefix="/api/v1/knowledge", tags=["knowledge"])
+app.include_router(
+    document_preprocessing.router,
+    prefix="/api/v1/document-preprocessing",
+    tags=["document-preprocessing"],
+)
 app.include_router(prompts.router, prefix="/api/v1/prompts", tags=["prompts"])
 app.include_router(prompt_categories.router, prefix="/api/v1/prompt-categories", tags=["prompt-categories"])
 app.include_router(tools.router, prefix="/api/v1/tools", tags=["tools"])
@@ -2598,7 +2618,7 @@ async def get_manifest_json():
         return {
             "name": app.state.WEBUI_NAME,
             "short_name": app.state.WEBUI_NAME,
-            "description": f"{app.state.WEBUI_NAME} is an open, extensible, user-friendly interface for AI that adapts to your workflow.",
+            "description": f"{app.state.WEBUI_NAME}：面向气象预报员的智能气象预报与服务协作平台。",
             "start_url": "/",
             "display": "standalone",
             "background_color": "#343541",

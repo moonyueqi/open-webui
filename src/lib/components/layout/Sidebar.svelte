@@ -48,6 +48,7 @@
 
 	import ArchivedChatsModal from './ArchivedChatsModal.svelte';
 	import UserMenu from './Sidebar/UserMenu.svelte';
+	import JiaxingSilhouette from './Sidebar/JiaxingSilhouette.svelte';
 	import ChatItem from './Sidebar/ChatItem.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import Loader from '../common/Loader.svelte';
@@ -717,7 +718,7 @@
 						<div class=" self-center flex items-center justify-center size-9">
 							<img
 								src="{WEBUI_BASE_URL}/static/favicon.png"
-								class="sidebar-new-chat-icon size-6 rounded-full group-hover:hidden"
+								class="sidebar-new-chat-icon size-6 rounded-md object-contain group-hover:hidden"
 								alt=""
 							/>
 
@@ -857,7 +858,7 @@
 									src={$user?.profile_image_url
 										? $user.profile_image_url
 										: `${WEBUI_API_BASE_URL}/users/${$user?.id}/profile/image`}
-									class=" size-7 object-cover rounded-full"
+									class=" size-7 object-contain rounded-md"
 									alt={$i18n.t('Open User Profile Menu')}
 									aria-label={$i18n.t('Open User Profile Menu')}
 									/>
@@ -915,7 +916,7 @@
 				>
 				<img
 					src="{WEBUI_BASE_URL}/static/favicon.png"
-					class="sidebar-new-chat-icon size-7 rounded-full"
+					class="sidebar-new-chat-icon size-7 rounded-md object-contain"
 					alt=""
 				/>
 				</a>
@@ -958,8 +959,10 @@
 				></div>
 			</div>
 
+			<!-- 列表底边做一小段渐隐，会话滚到红船上方时淡出而不是被硬切 -->
 			<div
-				class="relative flex flex-col flex-1 overflow-y-auto scrollbar-hidden pt-3 pb-3"
+				class="relative flex flex-col flex-1 overflow-y-auto scrollbar-hidden pt-3 pb-5"
+				style="-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.25rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 1.25rem), transparent);"
 				on:scroll={(e) => {
 					if (e.target.scrollTop === 0) {
 						scrollTop = 0;
@@ -1361,6 +1364,12 @@
 				</div>
 			</div>
 
+			<!-- 侧边栏底部红船：独占一块位置，会话列表在它上方结束，不再从船身上滚过。
+			     窗口太矮时隐藏，把高度让给会话列表。 -->
+			<div class="shrink-0 px-1 mb-[1.125rem] [@media(max-height:600px)]:hidden">
+				<JiaxingSilhouette className="block w-full max-h-36 object-contain object-left-bottom" />
+			</div>
+
 			<div class="px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3 sidebar">
 				<div
 					class=" sidebar-bg-gradient-to-t bg-linear-to-t from-sidebar-50 dark:from-gray-950 to-transparent from-50% pointer-events-none absolute inset-0 -z-10 -mt-6"
@@ -1386,7 +1395,7 @@
 										src={$user?.profile_image_url
 											? $user.profile_image_url
 											: `${WEBUI_API_BASE_URL}/users/${$user?.id}/profile/image`}
-										class=" size-7 object-cover rounded-full"
+										class=" size-7 object-contain rounded-md"
 										alt={$i18n.t('Open User Profile Menu')}
 										aria-label={$i18n.t('Open User Profile Menu')}
 									/>

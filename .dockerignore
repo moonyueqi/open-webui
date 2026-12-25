@@ -19,13 +19,30 @@ uploads
 _test
 backend/data/*
 
+# 构建产物与构建配置本身不需要进上下文：
+# - /build 是本机 vite 的输出（300MB+），镜像里会重新构建
+# - 前端阶段用的是 `COPY . .`，不排除的话每改一次 Dockerfile / compose
+#   都会让前端整个重新 build 一遍
+/build
+Dockerfile
+docker-compose*.yaml
+
 # 本地测试/调试用，不应进入构建上下文
 BJ-240/
 _inspect_tmp/
 data/
 材料模板/
+# EC GRIB 样例约 6.6GB，不进镜像；不排除会把构建上下文撑到 7GB+，构建极慢
+ec_sample_20260201/
 
 # 工具源码不进镜像：运行期由数据库加载，
 # 界面 "工作空间 → 工具" 处粘贴 tools/*.py 内容创建。
 # 镜像里留副本反而会和数据库版本不一致，造成排错混淆。
 tools/
+
+# MinerU 预处理服务（嘉兴版）是独立部署的（见 MinerU/docker/meteokb/），
+# 自带完整的 MinerU 源码和 git 历史，不属于主镜像，不能进主镜像构建上下文。
+MinerU/
+
+# 预处理服务的运行期任务数据（上传/产物），同样不属于主镜像
+.meteokb-data/

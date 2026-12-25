@@ -36,7 +36,7 @@
 		const tabFromPath = pathParts[pathParts.length - 1];
 		selectedTab = [
 			'general',
-			'subagents',
+			// 'subagents', // Sub-agents tab hidden — feature stays disabled by default (ENABLE_SUBAGENTS=False)
 			'connections',
 			// 'models', // Models tab hidden — per-model access control is bypassed via BYPASS_MODEL_ACCESS_CONTROL
 			'evaluations',
@@ -75,12 +75,14 @@
 			route: '/admin/settings/general',
 			keywords: ['general', 'signup', 'sign up', 'registration', 'sharing', 'files']
 		},
-		{
-			id: 'subagents',
-			title: 'Sub-agents',
-			route: '/admin/settings/subagents',
-			keywords: ['subagents', 'sub-agents', 'delegate', 'agent']
-		},
+		// Sub-agents tab hidden — feature stays disabled by default (ENABLE_SUBAGENTS=False).
+		// Re-enable this entry (and the tab id / render branch) to restore the tab.
+		// {
+		// 	id: 'subagents',
+		// 	title: 'Sub-agents',
+		// 	route: '/admin/settings/subagents',
+		// 	keywords: ['subagents', 'sub-agents', 'delegate', 'agent']
+		// },
 		{
 			id: 'connections',
 			title: 'API Connections',
@@ -502,7 +504,8 @@
 					await config.set(await getBackendConfig());
 				}}
 			/>
-		{:else if selectedTab === 'subagents'}
+		{:else if false && selectedTab === 'subagents'}
+			<!-- Sub-agents tab hidden -->
 			<Subagents
 				saveHandler={async () => {
 					toast.success($i18n.t('Settings saved successfully!'));

@@ -217,12 +217,15 @@
 		class="h-screen max-h-[100dvh] w-full flex flex-col text-gray-700 dark:text-gray-100 bg-white dark:bg-gray-900"
 	>
 		<div class="fixed top-4 left-5 z-10">
-			<img
-				src="{WEBUI_BASE_URL}/static/auth-form-logo.png"
-				class="h-7 w-auto object-contain dark:invert"
-				alt="logo"
-				draggable="false"
-			/>
+			<div class="flex items-center gap-2">
+				<img
+					src="{WEBUI_BASE_URL}/static/mascot.png?v=4"
+					class="h-9 w-auto object-contain select-none"
+					alt="小嘉"
+					draggable="false"
+				/>
+				<span class="text-sm font-medium text-gray-700 dark:text-gray-200">{$WEBUI_NAME}</span>
+			</div>
 		</div>
 
 		<div class="flex flex-col flex-auto justify-center relative">

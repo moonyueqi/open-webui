@@ -384,7 +384,7 @@
 							<div class="flex items-center gap-2.5">
 								<ProfilePreview {user} side="right" align="center" sideOffset={6}>
 									<img
-										class="rounded-full w-7 min-w-7 h-7 object-cover flex-shrink-0 ring-2 ring-gray-100 dark:ring-gray-800"
+										class="rounded-md w-7 min-w-7 h-7 object-contain flex-shrink-0 ring-2 ring-gray-100 dark:ring-gray-800"
 										src={getAvatarSrc(user.id)}
 										alt="user"
 									/>

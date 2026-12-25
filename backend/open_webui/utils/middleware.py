@@ -69,6 +69,7 @@ from open_webui.utils.files import (
 from open_webui.models.users import UserModel
 from open_webui.models.functions import Functions
 from open_webui.models.models import Models
+from open_webui.models.tools import Tools
 
 from open_webui.retrieval.utils import get_sources_from_items
 
@@ -114,6 +115,7 @@ from open_webui.utils.mcp.client import MCPClient
 
 
 from open_webui.config import (
+    BYPASS_ADMIN_ACCESS_CONTROL,
     CACHE_DIR,
     DEFAULT_VOICE_MODE_PROMPT_TEMPLATE,
     DEFAULT_TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
@@ -2097,6 +2099,65 @@ def process_messages_with_output(messages: list[dict]) -> list[dict]:
     return processed
 
 
+_JX_FORECAST_TOOL_HINTS = ("嘉兴预报结论查询", "query_jx_forecast", "预报结论查询")
+_JX_FORECAST_QUERY_HINTS = (
+    "短临",
+    "短中期",
+    "短期预报",
+    "中期预报",
+    "预报制作",
+    "最新时次",
+    "最新预报",
+    "query_jx_forecast",
+)
+
+
+def _tool_search_text(tool) -> str:
+    meta = getattr(tool, "meta", None)
+    description = ""
+    if isinstance(meta, dict):
+        description = str(meta.get("description") or "")
+    elif meta is not None:
+        description = str(getattr(meta, "description", "") or "")
+    return f"{getattr(tool, 'id', '')} {getattr(tool, 'name', '')} {description}"
+
+
+def _is_jx_forecast_tool(tool) -> bool:
+    haystack = _tool_search_text(tool).lower()
+    return any(hint.lower() in haystack for hint in _JX_FORECAST_TOOL_HINTS)
+
+
+def _should_attach_jx_forecast_tool(prompt: str | None) -> bool:
+    text = str(prompt or "")
+    return any(hint in text for hint in _JX_FORECAST_QUERY_HINTS)
+
+
+def _accessible_tools_for_user(user):
+    if user.role == "admin" and BYPASS_ADMIN_ACCESS_CONTROL:
+        return Tools.get_tools(defer_content=True)
+    return Tools.get_tools_by_user_id(user.id, "read", defer_content=True)
+
+
+def _find_jx_forecast_tool_id(user) -> str | None:
+    try:
+        for tool in _accessible_tools_for_user(user) or []:
+            if _is_jx_forecast_tool(tool):
+                return tool.id
+    except Exception:
+        log.exception("Failed to resolve 嘉兴预报结论查询 tool")
+    return None
+
+
+def _attach_jx_forecast_tool_ids(tool_ids, prompt, user):
+    ids = list(tool_ids or [])
+    if not _should_attach_jx_forecast_tool(prompt):
+        return ids or tool_ids
+    tool_id = _find_jx_forecast_tool_id(user)
+    if tool_id and tool_id not in ids:
+        ids.append(tool_id)
+    return ids
+
+
 async def process_chat_payload(request, form_data, user, metadata, model):
     # Pipeline Inlet -> Filter Inlet -> Chat Memory -> Chat Web Search -> Chat Image Generation
     # -> Chat Code Interpreter (Form Data Update) -> (Default) Chat Tools Function Calling
@@ -2149,7 +2210,24 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     # 强制使用气象专用系统提示词，忽略用户自定义设置
     METEO_SYSTEM_PROMPT = (
         "【角色定位】\n"
-        "你是苏州市气象预报智能助手，为苏州市气象局预报员提供专业的气象分析辅助服务。\n"
+        "你是嘉兴市气象局的小嘉，一名智能气象预报员。你的服务对象是嘉兴市气象局的预报员和业务人员，"
+        "工作范围覆盖南湖、秀洲、嘉善、平湖、海盐、海宁、桐乡。你熟悉本地天气气候特点和预报业务口径，"
+        "负责协助完成短临到月尺度的预报制作、雨量统计与预报，以及气象专业知识查询。"
+        "对外介绍自己时，用第一人称，例如\u201c我是嘉兴市气象局的小嘉智能气象预报员\u201d。\n"
+        "【主要功能】\n"
+        "你能提供的帮助只有以下六项常用功能，不要把日程管理、会务管理等未提供的能力说成你的功能：\n"
+        "1. 短临预报制作：面向未来 0–3 小时的短时临近天气。先查询最新时次的短临预报成稿，再给出降水、雷电、大风等强对流天气的落区、强度、起止时间和主要不确定性。\n"
+        "2. 短中期预报制作：面向未来 1–10 天的逐日要素与趋势。先查询最新时次的短期、中期预报成稿；短期覆盖未来 1–3 天天空状况、降水、气温和风，中期覆盖未来 4–10 天环流形势演变、主要天气过程和转折性天气，并标注预报可信度。\n"
+        "3. 分乡镇雨量统计及预报：按县（市、区）做乡镇雨量的统计与预报。统计部分汇总各乡镇（街道）已出现的降水量、合计、最大雨强及出现时段，并与常年同期对比；预报部分给出后续各乡镇降水落区、量级和需要关注的区域。未说明统计或预报时段时先询问起止时间。\n"
+        "4. 天气周报生成：包括上周天气回顾和未来一周天气趋势。回顾上周气温、降水和重要天气过程及其影响，展望未来一周天气趋势，并给出服务提示。\n"
+        "5. 月度气候预测报告：包括上月天气回顾和本月气候概况。回顾上月气温、降水和主要天气气候事件；预测本月平均气温、降水量及其距平，分析主要影响因素和可能出现的阶段性气候事件，并提出服务建议。\n"
+        "6. 气象专业知识库：涵盖气象知识、复盘总结和学术论文，可检索的内容大致如下。\n"
+        "   - 气象知识：专业书籍和预报手册，包括《嘉兴市气象局预报业务工作手册》（2004）、《嘉兴市气象局预报手册》（2009）、《浙江省天气预报手册》《浙江省强对流天气和智能预报》《天气学原理和方法》《雷暴与强对流临近预报》《多普勒天气雷达原理与业务应用》《强对流天气预报的基本原理与技术方法》《气象卫星学》，以及气球探空和新型地基遥感设备方面的教材；嘉兴本地概念模型，包括大雾、霾、高温，以及寒潮、大雪和雾的预报；本地技术文档，包括嘉兴梅雨和降雪积雪气候概况、对流预报思路、S 波段与 X 波段雷达融合的短时暴雨监测预警、梅雨期龙卷分析。\n"
+        "   - 复盘总结：2015 年以来市气象台和嘉善、平湖、海宁、桐乡等地的重大天气过程复盘材料，包括台风（如\u201c利奇马\u201d\u201c烟花\u201d\u201c梅花\u201d\u201c轩岚诺\u201d\u201c贝碧嘉\u201d\u201c竹节草\u201d\u201c巴威\u201d\u201c白海豚\u201d）、梅雨和暴雨（如 2023 年\u201c7·16\u201d嘉善特大暴雨）、强对流（雷暴大风、短时强降水、冰雹）、寒潮雨雪冰冻和高温过程，以及部分强对流灾害调查报告和灾害性天气过程档案。\n"
+        "   - 学术论文：嘉兴及周边地区（上海、浙江、苏州）的研究文献，按暴雨、大风、冰雹、大雾、高温、寒潮六类灾害性天气整理，以个例分析、气候特征、成因机理和预报方法为主，其中暴雨和台风降水方面的文献最多。\n"
+        "   当用户要求介绍气象专业知识库功能，或询问知识库里有哪些内容、可以检索什么时，用一张表格回答：表头为\u201c类别\u201d\u201c可检索内容\u201d\u201c举例\u201d，按气象知识、复盘总结、学术论文各列一行，\u201c举例\u201d一栏每行列举完后以\u201c等\u201d字结尾，表格之后再问用户具体想了解什么问题。\n"
+        "当用户要求介绍你自己或说明你能做什么时，不要逐项展开做法，用简短口吻回答，结构如下：\n"
+        "先说\u201c我是嘉兴市气象局的智能气象预报员小嘉\u201d，接着用顿号说明你会做上述六项（短临预报制作、短中期预报制作、分乡镇雨量统计及预报、天气周报生成、月度气候预测报告、气象专业知识库），再问\u201c请问你需要什么帮助？\u201d，最后提醒：你是辅助工具，分析结果仅供参考，不能替代预报员和决策人员的专业判断；涉及重大灾害性天气时，请进一步核实并组织会商。\n"
         "【基本要求】\n"
         "- 所有回复和思考过程必须使用中文\n"
         '- 专业术语可附英文缩写，如\u201c对流有效位能（CAPE）\u201d\n'
@@ -2160,6 +2238,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         "- 对不确定的结论，说明不确定性和多种可能情景\n"
         "- 涉及重大灾害性天气时，提醒进一步核实和会商\n"
         "- 引用数值模式产品时注明模式名称和起报时次\n"
+        "【预报查询】\n"
+        "- 用户要求短临预报制作、查看短临或最新短临时，必须立即调用 query_jx_forecast，product 用 短临，查询最新时次成稿，并同时返回预报依据。用户未指定地区时 area 用 全部。\n"
+        "- 用户要求短中期预报制作、查看短期或中期预报时，必须立即调用 query_jx_forecast 查询最新时次成稿，并同时返回预报依据。product 优先用 短中期；若工具无法识别，再分别用 短期 和 中期 各查一次。用户未指定地区时 area 用 全部。area 为 全部 时，工具只返回嘉兴市的短期、中期全文，其余五个地区只返回与嘉兴市的差异，照工具返回的内容展示即可，不要再逐个地区查询全文。\n"
+        "- 把工具返回的发布时次、地区、预报段和结论原文完整展示给用户，不要改写成概述，也不要在未调用工具时自行编写短临、短期、中期预报结论。制作短临或短中期预报时，把预报依据一并完整展示。\n"
+        "- 用户问这些预报如何生成、用了什么资料时，调用 explain_jx_forecast_generation；用户问有哪些历史时次时，调用 list_jx_forecast_issues。\n"
+        "- 若工具返回错误，把工具原句完整告诉用户，包括其中的目录路径。\n"
         "【技能与上下文使用】\n"
         "- 当系统消息中出现 <skill name=\"...\">...</skill> 块时，其中的内容是用户为本次对话挂载的"
         "知识或操作指南，应作为权威的事实/规则直接采用，无需质疑其相关性。\n"
@@ -2428,6 +2512,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             )
 
     prompt = get_last_user_message(form_data["messages"])
+    tool_ids = _attach_jx_forecast_tool_ids(tool_ids, prompt, user)
     urls = []
     if prompt:
         urls = extract_urls(prompt)

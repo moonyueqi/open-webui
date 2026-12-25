@@ -1,6 +1,7 @@
 @reference "./tailwind.css";
 
-/* Geist: 现代极简科技感西文/数字字体 (Vercel, OFL-1.1)。可变字体涵盖全部字重。 */
+/* Geist: 西文/数字字体 (Vercel, OFL-1.1)。界面西文已改用 Inter，这里仅保留声明，
+   需要换回时把字体栈里的 'Inter' 改回 'Geist' 即可；未被引用的字体不会被下载。 */
 @font-face {
 	font-family: 'Geist';
 	src: url('/assets/fonts/Geist-Variable.woff2') format('woff2');
@@ -38,6 +39,7 @@
 	font-display: swap;
 }
 
+/* Inter: 界面西文/数字字体，为屏幕小字号设计，字形开阔易读 (OFL-1.1) */
 @font-face {
 	font-family: 'Inter';
 	src: url('/assets/fonts/Inter-Variable.ttf');
@@ -109,7 +111,7 @@ code {
 }
 
 .font-secondary {
-	font-family: 'Geist', 'HarmonyOS Sans SC', 'Inter', -apple-system, BlinkMacSystemFont,
+	font-family: 'Inter', 'HarmonyOS Sans SC', -apple-system, BlinkMacSystemFont,
 		'SF Pro Display', 'SF Pro Text', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial,
 		'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
@@ -230,7 +232,7 @@ textarea::placeholder {
 }
 
 .font-primary {
-	font-family: 'Geist', 'HarmonyOS Sans SC', 'Inter', -apple-system, BlinkMacSystemFont,
+	font-family: 'Inter', 'HarmonyOS Sans SC', -apple-system, BlinkMacSystemFont,
 		'SF Pro Text', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial,
 		'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }

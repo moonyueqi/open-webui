@@ -40,6 +40,19 @@ RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.ustc.edu.cn|g' /etc/apk/repositorie
 ENV PYODIDE_BASE_URL="https://cdn.jsdelivr.net.cn/pyodide/v0.28.2/full/" \
     PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
 
+# onnxruntime-node（@huggingface/transformers 的依赖）的 postinstall 在 linux/x64 上
+# 会去 GitHub Releases 下载 CUDA EP 二进制包，下载失败会让整个 npm install 退出。
+# 前端打包只用浏览器端的 onnxruntime-web，不需要这个包，直接跳过。
+ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip
+
+# Cypress 只用于本地 e2e 测试（npm run cy:open），postinstall 会从 download.cypress.io
+# 下载约 190MB 的二进制，国内网络下经常中途断流导致 npm install 失败。镜像构建不需要，跳过。
+ENV CYPRESS_INSTALL_BINARY=0
+
+# Cypress 只用于本地 e2e 测试（npm run cy:open），postinstall 会从 download.cypress.io
+# 下载约 190MB 的二进制，国内网络下经常中途断流导致 npm install 失败。镜像构建不需要，跳过。
+ENV CYPRESS_INSTALL_BINARY=0
+
 COPY package.json package-lock.json ./
 # --legacy-peer-deps: 绕过 peer dependency 严格检查（tiptap 部分扩展是 2.26.1，
 # 与 @tiptap/core@3.0.7 的 peer 要求不匹配，但实际运行可用）
@@ -139,11 +152,15 @@ RUN echo -n 00000000-0000-0000-0000-000000000000 > $HOME/.cache/chroma/telemetry
 RUN chown -R $UID:$GID /app $HOME
 
 # === 国内镜像加速：Debian apt + pip ===
-# 1) Debian 软件源换成清华镜像（bookworm 同时换 main 和 security）
+# 1) Debian 软件源换成国内镜像（bookworm 同时换 main 和 security）
+#    默认中科大：apt 是单连接顺序下载，实测中科大比清华快 2 倍以上。
+#    镜像站速度会波动，慢的时候可在构建时切换，例如：
+#      --build-arg APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 # 2) pip 全局换成清华 PyPI 镜像
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g; s|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' \
+ARG APT_MIRROR=mirrors.ustc.edu.cn
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" \
         /etc/apt/sources.list.d/debian.sources 2>/dev/null || true && \
-    sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g; s|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' \
+    sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" \
         /etc/apt/sources.list 2>/dev/null || true && \
     pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
     pip config set install.trusted-host pypi.tuna.tsinghua.edu.cn
@@ -153,7 +170,13 @@ RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g; s|security.debian.o
 # 代码使用 stdlib 的 zoneinfo，需要从 /usr/share/zoneinfo 读时区文件；
 # slim 镜像里该目录为空，缺失会让 ZoneInfo('Asia/Shanghai') 抛 ZoneInfoNotFoundError，
 # 直接导致 RRULE 的下次执行时间与日历提醒时间偏离 8 小时。
-RUN apt-get update && \
+#
+# 缓存挂载：下载好的 .deb 留在 BuildKit 缓存里（不进镜像）。
+# 构建中途取消/断网，或前面的层失效导致这一步重跑时，已下载的包不用重新下载。
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache && \
+    apt-get update && \
     apt-get install -y --no-install-recommends \
     git build-essential pandoc gcc netcat-openbsd curl jq \
     python3-dev \
@@ -183,25 +206,50 @@ ENV NLTK_DATA="/opt/cache/nltk_data"
 
 # set -eux: 任何命令失败立即中止整条 RUN，避免之前嵌套 if/fi 把退出码吞掉
 # （历史教训：uv pip install 失败但构建继续，导致 nltk/tiktoken 这类纯 Python 包都没装上）
-RUN set -eux; \
-    pip3 install --no-cache-dir uv; \
+#
+# 缓存挂载：pip / uv 下载的 wheel 留在 BuildKit 缓存里（不进镜像）。
+# 这一步要下 1GB 以上，网络不稳时中途失败很常见；有缓存后重跑只补下没完成的部分。
+#
+# PyPI 镜像：这一步默认用北外，不用清华。
+# 实测（2026-11）同一网络、同一时刻：uv + 清华源 40 秒几乎下不动（约 200 KB/s），
+# uv + 北外/阿里云/中科大 都能跑满带宽（约 5 MB/s）；单连接 curl 测清华是快的，
+# 所以普通测速看不出来。镜像站状况会变，需要时可在构建时切换，例如：
+#   --build-arg PYPI_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
+ARG PYPI_INDEX_URL=https://mirrors.bfsu.edu.cn/pypi/web/simple
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/root/.cache/uv \
+    set -eux; \
+    # 缓存挂载和镜像不在同一文件系统，uv 不能硬链接，显式用 copy 免得刷警告；
+    # 慢速网络下把单个请求的超时放宽（默认 30s 容易误判失败）
+    export UV_LINK_MODE=copy UV_HTTP_TIMEOUT=300; \
+    pip3 install uv --index-url "$PYPI_INDEX_URL"; \
+    # 重要：requirements.txt 里锁了 torch==2.10.0（不带 +cpu 后缀）。如果不剔除这一行，
+    # 下面 `uv pip install -r requirements.txt` 会发现版本跟前面装的 CPU/CUDA 专属 wheel
+    # 对不上，转而从 PyPI 镜像重新拉一份"官方默认"的 torch —— 而官方 Linux wheel 默认
+    # 自带完整 CUDA 运行时（nvidia-cublas/cudnn/nccl...），会把体积正常的 CPU 版整个覆盖掉，
+    # 单这一层能暴涨 8~9GB，内网部署机 docker load 时很容易直接把磁盘写满。
+    grep -vE '^torch\b' requirements.txt > requirements.no-torch.txt; \
     if [ "$USE_CUDA" = "true" ]; then \
-        # CUDA：torch 走阿里云 pytorch-wheels 镜像；其他依赖走清华 PyPI
+        # CUDA：torch 走阿里云 pytorch-wheels 镜像；其他依赖走 PYPI_INDEX_URL
         pip3 install 'torch<=2.9.1' torchvision torchaudio \
             --find-links https://mirrors.aliyun.com/pytorch-wheels/$USE_CUDA_DOCKER_VER/ \
-            --index-url https://pypi.tuna.tsinghua.edu.cn/simple --no-cache-dir; \
-        uv pip install --system -r requirements.txt --no-cache-dir \
-            --index-url https://pypi.tuna.tsinghua.edu.cn/simple; \
+            --index-url "$PYPI_INDEX_URL"; \
+        uv pip install --system -r requirements.no-torch.txt \
+            --index-url "$PYPI_INDEX_URL"; \
         python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ['RAG_EMBEDDING_MODEL'], device='cpu')"; \
         python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ.get('AUXILIARY_EMBEDDING_MODEL', 'TaylorAI/bge-micro-v2'), device='cpu')"; \
         python -c "import os; from faster_whisper import WhisperModel; WhisperModel(os.environ['WHISPER_MODEL'], device='cpu', compute_type='int8', download_root=os.environ['WHISPER_MODEL_DIR'])"; \
     else \
-        # CPU：torch 走阿里云 pytorch-wheels CPU 子站；其他依赖走清华 PyPI
+        # CPU：torch 走阿里云 pytorch-wheels CPU 子站；其他依赖走 PYPI_INDEX_URL
         pip3 install 'torch<=2.9.1' torchvision torchaudio \
             --find-links https://mirrors.aliyun.com/pytorch-wheels/cpu/ \
-            --index-url https://pypi.tuna.tsinghua.edu.cn/simple --no-cache-dir; \
-        uv pip install --system -r requirements.txt --no-cache-dir \
-            --index-url https://pypi.tuna.tsinghua.edu.cn/simple; \
+            --index-url "$PYPI_INDEX_URL"; \
+        uv pip install --system -r requirements.no-torch.txt \
+            --index-url "$PYPI_INDEX_URL"; \
+        # 校验：CPU 构建必须装到 CPU-only 的 torch，否则说明前面的过滤/mirror 逻辑又失效了，
+        # 与其等部署机磁盘写满才发现，不如构建期直接失败。
+        python -c "import torch, sys; sys.exit(1 if torch.version.cuda else 0)" || \
+            (echo '[FATAL] CPU 构建却装成了 CUDA 版 torch（requirements.txt 是否又新增/改动了未过滤的 torch 依赖？），已中止构建'; exit 1); \
         if [ "$USE_SLIM" != "true" ]; then \
             python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ['RAG_EMBEDDING_MODEL'], device='cpu')"; \
             python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ.get('AUXILIARY_EMBEDDING_MODEL', 'TaylorAI/bge-micro-v2'), device='cpu')"; \
@@ -211,6 +259,7 @@ RUN set -eux; \
     # 强制验证关键依赖是否真的装上（uv 偶发静默吞错的最后一道防线）
     python -c "import nltk, tiktoken, fastapi, uvicorn" && echo "core deps OK"; \
     mkdir -p /app/backend/data && chown -R $UID:$GID /app/backend/data/; \
+    rm -f requirements.no-torch.txt; \
     rm -rf /var/lib/apt/lists/*
 
 # === 离线注入 NLTK 数据（RAG 文档分块 + unstructured pptx/docx 解析必需） ===

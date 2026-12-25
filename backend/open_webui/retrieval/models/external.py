@@ -34,6 +34,10 @@ class ExternalReranker(BaseReranker):
         This keeps the configuration consistent with the embedding model
         (where users provide a base URL) while remaining backward compatible
         with existing setups that already point to ``/rerank`` directly.
+
+        阿里云百炼 / 千问平台的 OpenAI 兼容重排序接口路径是
+        ``/compatible-api/v1/reranks``（复数，且不在 ``/compatible-mode/`` 下），
+        所以 ``/reranks`` 结尾视为完整地址，``/compatible-api/`` 下的 base URL 补 ``/reranks``。
         """
         if not url:
             return url
@@ -42,12 +46,14 @@ class ExternalReranker(BaseReranker):
 
         lower = normalized.lower()
         if (
-            lower.endswith("/rerank")
-            or lower.endswith("/reranker")
+            lower.endswith(("/rerank", "/reranks", "/reranker"))
             or "/rerank/" in lower
             or "/reranker/" in lower
         ):
             return normalized
+
+        if "/compatible-api/" in lower:
+            return f"{normalized}/reranks"
 
         return f"{normalized}/rerank"
 

@@ -1,4 +1,11 @@
-@import 'tailwindcss';
+/*
+  source('../src')：只让 Tailwind 扫描 src/ 下的源码来生成工具类。
+  不写的话 v4 会自动扫描整个项目根目录（.gitignore 之外的所有文件），
+  根目录下一旦放了数据目录（如 ec_sample_20260201 里的 .grib 二进制、MinerU 等），
+  就会被当成文本扫出上百万个垃圾候选类名，轻则每次编译多花几十秒，
+  重则直接让 Tailwind 解析崩溃、整套工具类都生成不出来（页面样式全丢）。
+*/
+@import 'tailwindcss' source('../src');
 
 @config '../tailwind.config.js';
 
@@ -11,20 +18,40 @@
 	--color-gray-500: oklch(0.69 0 0);
 	--color-gray-600: oklch(0.51 0 0);
 	--color-gray-700: oklch(0.42 0 0);
-	--color-gray-800: oklch(0.32 0 0);
-	--color-gray-850: oklch(0.27 0 0);
-	--color-gray-900: oklch(0.2 0 0);
-	--color-gray-950: oklch(0.16 0 0);
+	/* 深色档位带极淡的黛瓦青灰，与登录页深色背景同调 */
+	--color-gray-800: oklch(0.32 0.008 215);
+	--color-gray-850: oklch(0.27 0.01 215);
+	--color-gray-900: oklch(0.2 0.012 215);
+	--color-gray-950: oklch(0.16 0.014 215);
 
-	--color-sidebar-50: oklch(0.97 0.015 240);
-	--color-sidebar-100: oklch(0.94 0.025 240);
-	--color-sidebar-200: oklch(0.90 0.035 240);
-	--color-sidebar-300: oklch(0.85 0.04 240);
-	--color-sidebar-hover: oklch(0.92 0.03 240);
+	/* 侧边栏/外层背景：接近中性的烟雨灰，仅带极淡青调 */
+	--color-sidebar-50: oklch(0.975 0.006 210);
+	--color-sidebar-100: oklch(0.945 0.012 210);
+	--color-sidebar-200: oklch(0.905 0.02 210);
+	--color-sidebar-300: oklch(0.85 0.028 210);
+	--color-sidebar-hover: oklch(0.925 0.014 210);
 
-	--font-sans: 'Geist', 'HarmonyOS Sans SC', 'Inter', -apple-system, BlinkMacSystemFont,
-		'SF Pro Text', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial,
-		'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+	/* 嘉兴主题色：南湖青(主色，偏黛青、低饱和) / 红船红(点缀) / 嘉禾金(高亮) */
+	--color-nanhu-50: oklch(0.97 0.01 210);
+	--color-nanhu-100: oklch(0.935 0.02 210);
+	--color-nanhu-200: oklch(0.875 0.035 212);
+	--color-nanhu-300: oklch(0.78 0.055 214);
+	--color-nanhu-400: oklch(0.68 0.07 215);
+	--color-nanhu-500: oklch(0.58 0.08 216);
+	--color-nanhu-600: oklch(0.5 0.078 217);
+	--color-nanhu-700: oklch(0.42 0.068 218);
+	--color-nanhu-800: oklch(0.33 0.05 218);
+	--color-nanhu-900: oklch(0.25 0.035 218);
+
+	--color-hongchuan-500: oklch(0.55 0.19 25);
+	--color-hongchuan-600: oklch(0.47 0.17 25);
+
+	--color-jiahe-400: oklch(0.82 0.12 85);
+	--color-jiahe-500: oklch(0.75 0.13 80);
+
+	--font-sans: 'Inter', 'HarmonyOS Sans SC', -apple-system, BlinkMacSystemFont,
+		'SF Pro Text', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, 'PingFang SC',
+		'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 	--font-mono: 'Geist Mono', 'HarmonyOS Sans SC', ui-monospace, SFMono-Regular, Menlo, Consolas,
 		'Liberation Mono', monospace;
 }
@@ -50,9 +77,21 @@
 @layer base {
 	html,
 	pre {
-		font-family: 'Geist', 'HarmonyOS Sans SC', 'Inter', -apple-system, BlinkMacSystemFont,
-			'SF Pro Text', 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial,
-			'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+		font-family:
+			'Inter',
+			'HarmonyOS Sans SC',
+			-apple-system,
+			BlinkMacSystemFont,
+			'SF Pro Text',
+			'SF Pro Display',
+			'Segoe UI',
+			'Helvetica Neue',
+			Helvetica,
+			Arial,
+			'PingFang SC',
+			'Hiragino Sans GB',
+			'Microsoft YaHei',
+			sans-serif;
 		-webkit-font-smoothing: antialiased;
 		-moz-osx-font-smoothing: grayscale;
 		font-feature-settings: 'cv01', 'cv02', 'cv03', 'cv04', 'kern';

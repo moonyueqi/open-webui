@@ -1086,7 +1086,7 @@
 							class=" absolute -top-12 left-0 right-0 flex justify-center z-30 pointer-events-none"
 						>
 							<button
-								class=" bg-white border border-blue-100 dark:border-none dark:bg-white/20 p-1.5 rounded-full pointer-events-auto shadow-sm hover:shadow-md hover:border-blue-200 transition"
+								class=" bg-white border border-nanhu-100 dark:border-none dark:bg-white/20 p-1.5 rounded-full pointer-events-auto shadow-sm hover:shadow-md hover:border-nanhu-200 transition"
 								on:click={() => {
 									autoScroll = true;
 									scrollToBottom();
@@ -1672,14 +1672,14 @@
 								/>
 
 							<Tooltip
-								content={`${$i18n.t('Deep Thinking')} — ${$i18n.t('Some thinking-only models (e.g. Qwen3 Thinking series) require this to be enabled. If the model returns "enable_thinking restricted to True", turn this on.')}`}
+								content={$i18n.t('Deep Thinking')}
 								placement="top"
 							>
 								<button
 									on:click|preventDefault={() => deepThinking.set(!$deepThinking)}
 									type="button"
 									class="flex gap-1 items-center px-2.5 h-8 text-sm rounded-full transition-colors duration-200 outline-hidden focus:outline-hidden {$deepThinking
-										? 'text-blue-600 dark:text-blue-400 bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/10 dark:hover:bg-blue-500/15'
+										? 'text-nanhu-700 dark:text-nanhu-300 bg-nanhu-50 hover:bg-nanhu-100 dark:bg-nanhu-500/10 dark:hover:bg-nanhu-500/15'
 										: 'text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-gray-800'}"
 								>
 									<LightBulb className="size-4" strokeWidth="1.75" />
@@ -1784,7 +1784,7 @@
 														class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {selectedFilterIds.includes(
 															filterId
 														)
-															? 'text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-600/10 border border-sky-200/40 dark:border-sky-500/20'
+															? 'text-nanhu-700 dark:text-nanhu-300 bg-nanhu-50 hover:bg-nanhu-100 dark:bg-nanhu-400/10 dark:hover:bg-nanhu-500/15 border border-nanhu-200/60 dark:border-nanhu-500/20'
 															: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '} capitalize"
 													>
 														{#if filter?.icon}
@@ -1816,7 +1816,7 @@
 													type="button"
 													class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {webSearchEnabled ||
 													($settings?.webSearch ?? false) === 'always'
-														? ' text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-600/10 border border-sky-200/40 dark:border-sky-500/20'
+														? ' text-nanhu-700 dark:text-nanhu-300 bg-nanhu-50 hover:bg-nanhu-100 dark:bg-nanhu-400/10 dark:hover:bg-nanhu-500/15 border border-nanhu-200/60 dark:border-nanhu-500/20'
 														: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '}"
 												>
 													<GlobeAlt className="size-4" strokeWidth="1.75" />
@@ -1834,7 +1834,7 @@
 														(imageGenerationEnabled = !imageGenerationEnabled)}
 													type="button"
 													class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {imageGenerationEnabled
-														? ' text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-700/10 border border-sky-200/40 dark:border-sky-500/20'
+														? ' text-nanhu-700 dark:text-nanhu-300 bg-nanhu-50 hover:bg-nanhu-100 dark:bg-nanhu-400/10 dark:hover:bg-nanhu-500/15 border border-nanhu-200/60 dark:border-nanhu-500/20'
 														: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '}"
 												>
 													<Photo className="size-4" strokeWidth="1.75" />
@@ -1856,7 +1856,7 @@
 													(codeInterpreterEnabled = !codeInterpreterEnabled)}
 												type="button"
 												class=" group p-[7px] flex gap-1.5 items-center text-sm transition-colors duration-300 max-w-full overflow-hidden {codeInterpreterEnabled
-													? ' text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-700/10 border border-sky-200/40 dark:border-sky-500/20'
+													? ' text-nanhu-700 dark:text-nanhu-300 bg-nanhu-50 hover:bg-nanhu-100 dark:bg-nanhu-400/10 dark:hover:bg-nanhu-500/15 border border-nanhu-200/60 dark:border-nanhu-500/20'
 													: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '} {($settings?.highContrastMode ??
 												false)
 													? 'm-1'
@@ -1879,7 +1879,7 @@
 													deepThinking.set(!$deepThinking)}
 												type="button"
 												class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {$deepThinking
-													? ' text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-600/10 border border-sky-200/40 dark:border-sky-500/20'
+													? ' text-nanhu-700 dark:text-nanhu-300 bg-nanhu-50 hover:bg-nanhu-100 dark:bg-nanhu-400/10 dark:hover:bg-nanhu-500/15 border border-nanhu-200/60 dark:border-nanhu-500/20'
 													: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '}"
 											>
 												<LightBulb className="size-4" strokeWidth="1.75" />
@@ -1996,7 +1996,7 @@
 												<!-- {$i18n.t('Call')} -->
 												<Tooltip content={$i18n.t('Voice mode')}>
 													<button
-														class=" bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full p-1.5 self-center"
+														class=" bg-nanhu-700 text-white hover:bg-nanhu-800 dark:bg-nanhu-200 dark:text-nanhu-900 dark:hover:bg-nanhu-100 transition rounded-full p-1.5 self-center"
 														type="button"
 														on:click={async () => {
 															if (selectedModels.length > 1) {
@@ -2064,7 +2064,7 @@
 													<button
 														id="send-message-button"
 														class="{!(prompt === '' && files.length === 0) || uploadPending
-															? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 '
+															? 'bg-nanhu-700 text-white hover:bg-nanhu-800 dark:bg-nanhu-200 dark:text-nanhu-900 dark:hover:bg-nanhu-100 '
 															: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700 disabled'} transition rounded-full p-1.5 self-center"
 														type="submit"
 														disabled={(prompt === '' && files.length === 0) || uploadPending}
@@ -2115,8 +2115,8 @@
 	.message-input-shadow:hover,
 	.message-input-shadow:focus-within {
 		box-shadow:
-			0 10px 26px -12px rgba(0, 0, 0, 0.12),
-			0 3px 8px -3px rgba(0, 0, 0, 0.05) !important;
+			0 10px 26px -12px rgba(20, 60, 70, 0.18),
+			0 3px 8px -3px rgba(20, 60, 70, 0.06) !important;
 	}
 	:global(.dark) .message-input-shadow {
 		box-shadow: none !important;

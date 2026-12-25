@@ -2714,6 +2714,43 @@ ONEDRIVE_SHAREPOINT_TENANT_ID = PersistentConfig(
     os.environ.get("ONEDRIVE_SHAREPOINT_TENANT_ID", ""),
 )
 
+# Document Preprocessing (meteokb-preprocess 微服务)
+DOC_PREPROCESS_SERVICE_URL = PersistentConfig(
+    "DOC_PREPROCESS_SERVICE_URL",
+    "rag.doc_preprocess.service_url",
+    os.environ.get("DOC_PREPROCESS_SERVICE_URL", "http://localhost:8100"),
+)
+
+DOC_PREPROCESS_ENRICH_ENABLED = PersistentConfig(
+    "DOC_PREPROCESS_ENRICH_ENABLED",
+    "rag.doc_preprocess.enrich_enabled",
+    os.environ.get("DOC_PREPROCESS_ENRICH_ENABLED", "false").lower() == "true",
+)
+
+DOC_PREPROCESS_ENRICH_BASE_URL = PersistentConfig(
+    "DOC_PREPROCESS_ENRICH_BASE_URL",
+    "rag.doc_preprocess.enrich_base_url",
+    os.environ.get("DOC_PREPROCESS_ENRICH_BASE_URL", ""),
+)
+
+DOC_PREPROCESS_ENRICH_API_KEY = PersistentConfig(
+    "DOC_PREPROCESS_ENRICH_API_KEY",
+    "rag.doc_preprocess.enrich_api_key",
+    os.environ.get("DOC_PREPROCESS_ENRICH_API_KEY", ""),
+)
+
+DOC_PREPROCESS_ENRICH_MODEL = PersistentConfig(
+    "DOC_PREPROCESS_ENRICH_MODEL",
+    "rag.doc_preprocess.enrich_model",
+    os.environ.get("DOC_PREPROCESS_ENRICH_MODEL", "gpt-4o-mini"),
+)
+
+DOC_PREPROCESS_ENRICH_DEFAULT_REGION = PersistentConfig(
+    "DOC_PREPROCESS_ENRICH_DEFAULT_REGION",
+    "rag.doc_preprocess.enrich_default_region",
+    os.environ.get("DOC_PREPROCESS_ENRICH_DEFAULT_REGION", ""),
+)
+
 # RAG Content Extraction
 CONTENT_EXTRACTION_ENGINE = PersistentConfig(
     "CONTENT_EXTRACTION_ENGINE",
@@ -3164,7 +3201,7 @@ DEFAULT_RAG_TEMPLATE = """### 角色：
 - 回答中不要使用 XML 标签。
 
 ### 引用示例：
-* "2006年5月27日苏州地区出现雷暴大风天气，最大风速达到28.3m/s [1]。"
+* "2006年5月27日嘉兴地区出现雷暴大风天气，最大风速达到28.3m/s [1]。"
 * "分析表明，此次强对流过程主要受高空槽前西南急流和低层切变线共同影响 [2]。"
 
 ### 输出：

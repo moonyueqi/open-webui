@@ -203,7 +203,7 @@
 			type="button"
 			class="flex gap-1 items-center px-2.5 h-8 text-sm rounded-full transition-colors duration-200 outline-hidden focus:outline-hidden {visibleSelectedCount >
 			0
-				? 'text-sky-600 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/10 dark:hover:bg-sky-500/15'
+				? 'text-nanhu-700 dark:text-nanhu-300 bg-nanhu-50 hover:bg-nanhu-100 dark:bg-nanhu-500/10 dark:hover:bg-nanhu-500/15'
 				: 'text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-gray-800'}"
 		>
 			<Wrench className="size-4" strokeWidth="1.75" />
@@ -257,7 +257,7 @@
 										viewBox="0 0 24 24"
 										stroke-width="1.5"
 										stroke="currentColor"
-										class="size-4 text-sky-500 shrink-0"
+										class="size-4 text-nanhu-600 shrink-0"
 									>
 										<path
 											stroke-linecap="round"
@@ -309,7 +309,7 @@
 													<div class="shrink-0">
 														<Wrench
 															className="size-3.5 {tools[toolId].enabled
-																? 'text-sky-500'
+																? 'text-nanhu-600'
 																: 'text-gray-400'}"
 															strokeWidth="1.75"
 														/>
@@ -317,7 +317,7 @@
 													<div class="flex-1 min-w-0">
 														<div
 															class="text-xs truncate {tools[toolId].enabled
-																? 'text-sky-600 dark:text-sky-300 font-medium'
+																? 'text-nanhu-700 dark:text-nanhu-300 font-medium'
 																: 'text-gray-700 dark:text-gray-300'}"
 														>
 															{tools[toolId].name}
@@ -345,7 +345,7 @@
 												{/if}
 
 												{#if tools[toolId].enabled}
-													<div class="shrink-0 text-sky-500">
+													<div class="shrink-0 text-nanhu-600">
 														<Check className="size-3.5" strokeWidth="2.5" />
 													</div>
 												{/if}

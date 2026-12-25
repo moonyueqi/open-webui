@@ -149,6 +149,12 @@
 		"yaml": "2.7.1",
 		"yjs": "13.6.27"
 	},
+	"overrides": {
+		"@tailwindcss/node": "4.0.6",
+		"@tailwindcss/oxide": "4.0.6",
+		"esrap": "2.1.1",
+		"lightningcss": "1.29.1"
+	},
 	"engines": {
 		"node": ">=18.13.0 <=24.x.x",
 		"npm": ">=6.0.0"

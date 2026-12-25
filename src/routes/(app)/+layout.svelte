@@ -42,6 +42,7 @@
 	} from '$lib/stores';
 
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
+	import JiaxingBackdrop from '$lib/components/layout/JiaxingBackdrop.svelte';
 	import SettingsModal from '$lib/components/chat/SettingsModal.svelte';
 	import ChangelogModal from '$lib/components/ChangelogModal.svelte';
 	import AccountPending from '$lib/components/layout/Overlay/AccountPending.svelte';
@@ -526,17 +527,20 @@
 						: ''} md:py-2 md:pr-2 h-screen max-h-[100dvh] flex flex-col"
 				>
 				<div
-					class="w-full flex-1 bg-white dark:bg-gray-900 md:rounded-xl md:shadow-lg md:shadow-black/5 dark:md:shadow-black/20 overflow-hidden"
+					class="relative flex w-full flex-1 flex-col bg-white dark:bg-gray-900 md:rounded-xl md:shadow-lg md:shadow-black/5 dark:md:shadow-black/20 overflow-hidden"
 				>
-					{#if loaded}
-						<slot />
-					{:else}
-						<div
-							class="w-full h-full flex items-center justify-center"
-						>
-							<Spinner className="size-5" />
-						</div>
-					{/if}
+					<JiaxingBackdrop />
+					<div class="relative z-10 min-h-0 flex-1">
+						{#if loaded}
+							<slot />
+						{:else}
+							<div
+								class="w-full h-full flex items-center justify-center"
+							>
+								<Spinner className="size-5" />
+							</div>
+						{/if}
+					</div>
 				</div>
 				</div>
 			{/if}
