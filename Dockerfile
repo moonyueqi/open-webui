@@ -286,6 +286,11 @@ COPY --chown=$UID:$GID ./backend .
 #     （.dockerignore 也已经排除 tools/，即使误加 COPY 也复制不到东西）
 COPY --chown=$UID:$GID ./weather_templates /app/weather_templates
 
+# scripts：目前只有 bulletin_sync_service.py 需要在镜像里运行（独立的 bulletin-sync
+# 容器靠这个文件启动，见 docker-compose.yaml）。这个脚本只依赖标准库，不需要 backend
+# 的任何 Python 依赖，单独复制即可，不用把整个 scripts/ 目录（含测试脚本等）都塞进镜像。
+COPY --chown=$UID:$GID ./scripts/bulletin_sync_service.py /app/scripts/bulletin_sync_service.py
+
 EXPOSE 8080
 
 HEALTHCHECK CMD curl --silent --fail http://localhost:${PORT:-8080}/health | jq -ne 'input.status == true' || exit 1

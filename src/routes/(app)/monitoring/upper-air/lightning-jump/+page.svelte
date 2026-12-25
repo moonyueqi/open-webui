@@ -14,11 +14,6 @@
 
 	const i18n = getContext('i18n');
 
-	type FlatEvent = {
-		push: LightningPushSummary;
-		event: LightningJumpEventModel;
-	};
-
 	// 临时兜底样例数据：接口/网络异常拿不到真实数据时，先用这条把页面样式展示出来，
 	// 方便预览效果。等真实数据链路稳定后，这段可以整段删掉（连同下面的 DEMO_PUSH_ID 判断）。
 	const DEMO_PUSH_ID = 'demo-push-1';
@@ -49,11 +44,15 @@
 
 	let loading = true;
 	let refreshing = false;
-	let pushes: LightningPushSummary[] = [];
-	let flatEvents: FlatEvent[] = [];
+	// 数据库还没有任何真实数据（或接口异常）时进入兜底模式，展示上方的样例数据；
+	// 一旦某次加载拿到了真实数据就永久退出兜底。
+	let usingFallback = false;
 
-	let selectedPushId: string | null = null;
-	let highlightEventId: string | null = null;
+	// 页面跟地面监测一样只看"当前状态"：永远展示最新一次推送的事件和图，
+	// 历史推送不在这里展示。仅当从侧边栏播报深链进来（URL 带 push_id）且该推送
+	// 还能查到时，优先展示深链指定的那次推送。
+	let pinnedPushId: string | null = null;
+	let displayPush: LightningPushSummary | null = null;
 	let showFullscreen = false;
 
 	let refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -83,53 +82,43 @@
 		}));
 	};
 
-	$: selectedPush = pushes.find((p) => p.id === selectedPushId) ?? null;
-
-	const load = async (targetPushId?: string | null) => {
+	const load = async () => {
 		refreshing = true;
 		try {
-			const res = await getLightningPushes(localStorage.token, { limit: 40 });
-			pushes = res.items;
-
-			const flat: FlatEvent[] = [];
-			for (const push of pushes) {
-				for (const event of push.events) {
-					flat.push({ push, event });
-				}
-			}
-			flatEvents = flat;
-
-			if (targetPushId && pushes.some((p) => p.id === targetPushId)) {
-				selectedPushId = targetPushId;
-			} else if (!selectedPushId && pushes.length > 0) {
-				selectedPushId = pushes[0].id;
+			// 后端按推送时间倒序返回，items[0] 即最新一次推送。多取几条是为了
+			// 深链的 push_id 指向次新推送时也能命中。
+			const res = await getLightningPushes(localStorage.token, { limit: 20 });
+			const items = res.items;
+			if (items.length > 0) {
+				usingFallback = false;
+				displayPush =
+					(pinnedPushId ? items.find((p) => p.id === pinnedPushId) : null) ?? items[0];
+				// 深链只决定首屏看哪次推送，用掉即失效；否则 60 秒自动刷新每轮都会
+				// 重新钉回这次旧推送，页面就永远停在深链那一刻、新推送再也不出现。
+				pinnedPushId = null;
+			} else {
+				usingFallback = true;
 			}
 		} catch (e) {
 			console.error(e);
+			if (!displayPush) usingFallback = true;
 		}
 
-		if (!pushes || pushes.length === 0) {
+		if (usingFallback) {
 			// 临时兜底，见上方 FALLBACK_PUSH 注释。
-			pushes = [FALLBACK_PUSH];
-			flatEvents = FALLBACK_PUSH.events.map((event) => ({ push: FALLBACK_PUSH, event }));
-			if (!selectedPushId) selectedPushId = FALLBACK_PUSH.id;
+			displayPush = FALLBACK_PUSH;
 		}
 
 		loading = false;
 		refreshing = false;
 	};
 
-	const selectEvent = async (item: FlatEvent) => {
-		selectedPushId = item.push.id;
-		highlightEventId = item.event.id;
-	};
-
 	onMount(async () => {
-		const pushIdParam = $page.url.searchParams.get('push_id');
+		pinnedPushId = $page.url.searchParams.get('push_id');
+		// 深链带 event_id 时只做滚动定位，事件条目本身是纯展示、不做高亮。
 		const eventIdParam = $page.url.searchParams.get('event_id');
-		highlightEventId = eventIdParam;
 
-		await load(pushIdParam);
+		await load();
 
 		if (eventIdParam) {
 			await tick();
@@ -151,7 +140,7 @@
 			<Spinner />
 		</div>
 	{:else}
-		<!-- 左侧：跳增事件列表 -->
+		<!-- 左侧：最新一次推送的跳增事件 -->
 		<div
 			class="w-64 shrink-0 flex flex-col rounded-xl border border-gray-100 dark:border-gray-800 overflow-hidden"
 		>
@@ -160,34 +149,41 @@
 			>
 				<span>{$i18n.t('Recent Events')}</span>
 				<button
-					class="hover:text-gray-600 dark:hover:text-gray-300 {refreshing ? 'animate-pulse' : ''}"
+					class="hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-60 {refreshing
+						? 'animate-pulse'
+						: ''}"
+					disabled={refreshing}
 					on:click={() => load()}
 				>
 					{$i18n.t('Refresh')}
 				</button>
 			</div>
+
+			{#if displayPush}
+				<div
+					class="px-3 py-2 text-xs text-gray-400 dark:text-gray-500 border-b border-gray-50 dark:border-gray-850"
+				>
+					{$i18n.t('Push Time')}
+					{formatChineseTime(displayPush.coverage_start ?? displayPush.push_time)}
+				</div>
+			{/if}
+
 			<div class="flex-1 overflow-y-auto scrollbar-thin">
-				{#if flatEvents.length === 0}
-					<div class="flex items-center justify-center py-12 text-xs text-gray-400 dark:text-gray-500">
+				{#if !displayPush || displayPush.events.length === 0}
+					<div
+						class="flex items-center justify-center py-12 text-xs text-gray-400 dark:text-gray-500"
+					>
 						{$i18n.t('No data available yet')}
 					</div>
 				{:else}
-					{#each flatEvents as item (item.event.id)}
-						<button
-							id={`lightning-event-${item.event.id}`}
-							class="w-full text-left px-3 py-2 border-b border-gray-50 dark:border-gray-850 transition {selectedPushId ===
-								item.push.id && highlightEventId === item.event.id
-								? 'bg-amber-50 dark:bg-amber-900/20'
-								: selectedPushId === item.push.id
-									? 'bg-gray-50 dark:bg-gray-850/60'
-									: 'hover:bg-gray-50 dark:hover:bg-gray-850/60'}"
-							on:click={() => selectEvent(item)}
+					<!-- 页面永远只展示最新一次推送，事件条目是纯展示，不需要选中/高亮交互。 -->
+					{#each displayPush.events as event (event.id)}
+						<div
+							id={`lightning-event-${event.id}`}
+							class="w-full text-left px-3 py-2 border-b border-gray-50 dark:border-gray-850"
 						>
-							<div class="text-xs text-gray-400 dark:text-gray-500">
-								{formatChineseTime(item.push.coverage_start ?? item.push.push_time)}
-							</div>
-							<div class="flex flex-col gap-0.5 mt-0.5">
-								{#each regionJumpPairs(item.event) as pair}
+							<div class="flex flex-col gap-0.5">
+								{#each regionJumpPairs(event) as pair}
 									<div class="text-sm leading-snug">
 										<span>{pair.region}</span>
 										<span class="text-xs text-amber-600 dark:text-amber-400"
@@ -196,24 +192,24 @@
 									</div>
 								{/each}
 							</div>
-						</button>
+						</div>
 					{/each}
 				{/if}
 			</div>
 		</div>
 
-		<!-- 右侧：选中推送的 PNG 大图 -->
+		<!-- 右侧：最新一次推送的 PNG 大图 -->
 		<div
 			class="flex-1 min-w-0 flex flex-col rounded-xl border border-gray-100 dark:border-gray-800 overflow-hidden"
 		>
 			<div class="flex-1 min-h-0 flex items-center justify-center p-3 overflow-auto">
-				{#if selectedPush?.png_path}
+				{#if displayPush?.png_path}
 					<button
 						class="max-w-full max-h-full cursor-zoom-in"
 						on:click={() => (showFullscreen = true)}
 					>
 						<img
-							src={imageSrcFor(selectedPush)}
+							src={imageSrcFor(displayPush)}
 							alt={$i18n.t('Lightning Jump Warning')}
 							class="max-w-full max-h-full object-contain rounded-lg"
 						/>
@@ -228,10 +224,10 @@
 	{/if}
 </div>
 
-{#if selectedPush?.png_path}
+{#if displayPush?.png_path}
 	<ImagePreview
 		bind:show={showFullscreen}
-		src={imageSrcFor(selectedPush)}
+		src={imageSrcFor(displayPush)}
 		alt={$i18n.t('Lightning Jump Warning')}
 	/>
 {/if}

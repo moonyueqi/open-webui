@@ -1,8 +1,15 @@
 """
-端到端测试：验证「公报接入」改造后的 5 个文稿生成工具。
+端到端测试：验证「公报接入」改造后的天气报告工具。
+
+架构说明（重要）：这些工具不再实时连 FTP 下载公报 .doc / 调用 LibreOffice 转换——那两步
+全部挪到独立的 scripts/bulletin_sync_service.py 服务里离线做，工具只读本地
+bulletin_docx_cache_dir 里已经转换好的 .docx，缓存没有就直接报错，不会退回实时转换
+（历史上这条实时链路连续调用容易卡死整个后端）。所以这里测试前先用
+bulletin_sync 模块的转换函数，把样例 .doc 一次性预转换进一个临时缓存目录，
+模拟"后台同步服务已经跑过一轮"的状态，再验证工具读取该缓存目录之后的核心逻辑。
 
 覆盖点：
-  1. _resolve_common_stamp：能否从样例 240 目录 + 样例公报目录里找到正确的公共最新时间戳
+  1. _resolve_common_stamp：能否从样例 240 目录 + 预转换缓存目录里找到正确的公共最新时间戳
   2. _extract_day_segments：能否跨「二、未来一周天气预报」+「三、未来八到十四天天气预报」
      两章节连续抽出所需段数（三天/三天关键区=6，十天/十天关键区=20，汛期周报=14）
   3. _split_wind：风力句子拆分是否符合预期
@@ -10,19 +17,52 @@
   5. generate_three_day_forecast 的气温列横向合并（gridSpan）渲染效果
 
 不走 FastAPI 上传链路 / 不调用 LLM（用本地兜底概述），只验证本次改造新增的核心逻辑。
+
+注意：预转换这一步依赖本机能正常跑通 LibreOffice headless 转换（linux 部署机上验证过；
+某些 Windows 开发机本地 LibreOffice 环境有问题时，预转换这步会直接失败，属于本机环境
+限制，不代表代码有问题）。
 """
 from __future__ import annotations
 
 import importlib.util
 import os
+import re
+import shutil
 import sys
+import tempfile
 from datetime import datetime
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 XML_DIR = os.path.join(REPO, "_workspace", "sample-data", "BJ-240")
 BULLETIN_DIR = os.path.join(REPO, "_workspace", "sample-data", "data")
 OUT_DIR = os.path.join(REPO, "_workspace", "tmp", "_inspect_tmp")
+DOCX_CACHE_DIR = os.path.join(REPO, "_workspace", "tmp", "_bulletin_docx_cache")
 os.makedirs(OUT_DIR, exist_ok=True)
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bulletin_sync_service import _convert_doc_to_docx, _docx_filename  # noqa: E402
+
+_DOC_STAMP_RE = re.compile(r"_(\d{12})_00000-24012\.doc$")
+
+
+def prepare_docx_cache() -> None:
+    """模拟 bulletin_sync_service.py 常驻服务跑过一轮：把样例 .doc 全部预转换进 DOCX_CACHE_DIR，
+    后续所有工具的测试都复用这份缓存（幂等，已存在就跳过，不重复转换）。"""
+    os.makedirs(DOCX_CACHE_DIR, exist_ok=True)
+    for name in os.listdir(BULLETIN_DIR):
+        m = _DOC_STAMP_RE.search(name)
+        if not m:
+            continue
+        stamp = m.group(1)
+        target = os.path.join(DOCX_CACHE_DIR, _docx_filename(stamp))
+        if os.path.isfile(target):
+            continue
+        out_dir = tempfile.mkdtemp(prefix="bulletin_sync_test_")
+        try:
+            produced = _convert_doc_to_docx(os.path.join(BULLETIN_DIR, name), out_dir)
+            shutil.move(produced, target)
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
 
 
 def load_tool(module_name: str, py_path: str):
@@ -37,20 +77,19 @@ def make_tools(module_name: str, py_path: str, template_rel: str):
     t = mod.Tools()
     t.valves.source_mode = "local"
     t.valves.xml_dir = XML_DIR
-    t.valves.bulletin_source_mode = "local"
-    t.valves.bulletin_local_dir = BULLETIN_DIR
+    t.valves.bulletin_docx_cache_dir = DOCX_CACHE_DIR
     t.valves.use_bulletin_for_weather = True
     t.valves.template_path = os.path.join(REPO, template_rel)
     return mod, t
 
 
 def resolve_and_fetch(t, need_count: int):
-    """跑一遍「列时间戳 -> 取公共最新时间戳 -> 下载240与公报 -> 解析」全流程，返回
+    """跑一遍「列时间戳 -> 取公共最新时间戳 -> 读本地公报缓存 -> 解析」全流程，返回
     (xml_path, base_time, bulletin_segments, stamp)。"""
     xml_stamps = t._list_xml_stamps()
-    bulletin_stamps = t._list_bulletin_stamps()
+    bulletin_stamps = t._list_cached_bulletin_stamps()
     print(f"    240 时间戳({len(xml_stamps)}): {sorted(xml_stamps)}")
-    print(f"    公报时间戳({len(bulletin_stamps)}): {sorted(bulletin_stamps)}")
+    print(f"    公报缓存时间戳({len(bulletin_stamps)}): {sorted(bulletin_stamps)}")
     stamp = t._resolve_common_stamp(xml_stamps, bulletin_stamps, datetime.now())
     print(f"    共同最新时间戳 = {stamp}")
     assert stamp, "未找到公共时间戳"
@@ -59,9 +98,9 @@ def resolve_and_fetch(t, need_count: int):
     base_time = t._parse_base_time(xml_path)
     print(f"    起报时间 base_time = {base_time}")
 
-    bulletin_local = t._fetch_bulletin_by_stamp(stamp)
-    bulletin_docx = t._doc_to_docx(bulletin_local)
-    paragraphs = t._read_paragraphs(bulletin_docx)
+    cached_docx = t._cached_bulletin_docx(stamp)
+    assert cached_docx, f"缓存里应该有 {stamp} 对应的 .docx，但没找到"
+    paragraphs = t._read_paragraphs(cached_docx)
     segments = t._extract_day_segments(paragraphs, need_count=need_count)
     print(f"    抽取到 {len(segments)} 段（需要 {need_count} 段）")
     for i, seg in enumerate(segments[:3] + (segments[-2:] if len(segments) > 5 else [])):
@@ -212,6 +251,10 @@ def test_key_area_tool(tool_file: str, func_hint: str, template_rel: str, need_c
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
+
+    print("========== 预转换样例公报 .doc -> .docx 缓存 ==========")
+    prepare_docx_cache()
+    print(f"    缓存目录: {DOCX_CACHE_DIR}")
 
     test_split_wind()
 

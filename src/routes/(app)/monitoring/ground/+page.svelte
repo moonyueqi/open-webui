@@ -9,8 +9,14 @@
 		type GroundAlarmSummaryResponse
 	} from '$lib/apis/monitoring';
 
+	import { DropdownMenu } from 'bits-ui';
+	import { flyAndScale } from '$lib/utils/transitions';
+
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import Dropdown from '$lib/components/common/Dropdown.svelte';
+	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
+	import Check from '$lib/components/icons/Check.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -62,15 +68,31 @@
 
 	let loading = true;
 	let refreshing = false;
+	// 数据库还没有任何真实数据（或接口异常）时展示上方的样例数据；
+	// 一旦某次加载拿到了真实数据就永久退出兜底。
+	let hasRealData = false;
 	let summary: GroundAlarmSummaryResponse | null = null;
-	let alarms: GroundAlarmModel[] = [];
+	// 最新一个推送快照的全量行。等级/区县筛选放在前端做（一个快照通常只有几行到
+	// 几十行），这样区县下拉选项始终跟着最新快照刷新，不会被筛选结果连带压缩、
+	// 也不会在快照换批后停留在已经不存在的区县上。
+	let snapshot: GroundAlarmModel[] = [];
 
 	let levelFilter: string[] = [];
 	let countyFilter = '';
 	let highlightId: string | null = null;
 
-	let counties: string[] = [];
+	let showCountyMenu = false;
 	let refreshTimer: ReturnType<typeof setInterval> | null = null;
+
+	$: counties = Array.from(
+		new Set(snapshot.map((a) => a.county).filter((c): c is string => !!c))
+	).sort();
+
+	$: alarms = snapshot.filter(
+		(a) =>
+			(levelFilter.length === 0 || levelFilter.includes(a.level ?? '')) &&
+			(!countyFilter || a.county === countyFilter)
+	);
 
 	const formatTime = (ns: number | null) => {
 		if (!ns) return '--';
@@ -84,35 +106,30 @@
 
 	const formatRain = (v: number | null) => (v != null ? `${v}mm` : '--');
 
-	// 页面永远只看"当前状态"（每站最新一条），历史推送不在这里展示。
+	// 页面永远只看"当前状态"，即最新一个推送快照。每个推送文件都是该时刻全部正在
+	// 报警的站点的完整快照，所以不做任何跨快照合并，历史推送不在这里展示。
 	const load = async (scrollToHighlight = false) => {
 		refreshing = true;
 		try {
 			const [summaryRes, alarmsRes] = await Promise.all([
 				getGroundSummary(localStorage.token),
-				getGroundAlarms(localStorage.token, {
-					level: levelFilter.length ? levelFilter : undefined,
-					county: countyFilter || undefined,
-					latest_only: true,
-					limit: 200
-				})
+				getGroundAlarms(localStorage.token, { latest_only: true, limit: 500 })
 			]);
-			summary = summaryRes;
-			alarms = alarmsRes.items;
-			if (!countyFilter) {
-				counties = Array.from(
-					new Set(alarms.map((a) => a.county).filter((c): c is string => !!c))
-				).sort();
+			if (alarmsRes.items.length > 0) {
+				hasRealData = true;
+			}
+			// 接口异常或还没有过真实数据时保留上一轮画面，不能被 demo 顶替。
+			if (hasRealData) {
+				summary = summaryRes;
+				snapshot = alarmsRes.items;
 			}
 		} catch (e) {
 			console.error(e);
 		}
 
-		if (!alarms || alarms.length === 0) {
-			// 临时兜底，见上方 FALLBACK_ALARM 注释。
-			alarms = [FALLBACK_ALARM];
+		if (!hasRealData) {
 			summary = FALLBACK_SUMMARY;
-			counties = ['顺义区'];
+			snapshot = [FALLBACK_ALARM];
 		}
 
 		loading = false;
@@ -127,11 +144,16 @@
 		}
 	};
 
+	// 筛选是快照内的纯前端过滤（见 alarms 的响应式声明），改状态就够了，不用重新请求。
 	const toggleLevel = (level: string) => {
 		levelFilter = levelFilter.includes(level)
 			? levelFilter.filter((l) => l !== level)
 			: [...levelFilter, level];
-		load();
+	};
+
+	const selectCounty = (county: string) => {
+		countyFilter = county;
+		showCountyMenu = false;
 	};
 
 	onMount(async () => {
@@ -200,23 +222,56 @@
 				{/each}
 			</div>
 
-			<select
-				class="text-xs bg-transparent border border-gray-200 dark:border-gray-700 rounded-md px-2 py-1 w-28 truncate"
-				title={countyFilter || $i18n.t('All Counties')}
-				bind:value={countyFilter}
-				on:change={() => load()}
-			>
-				<option value="">{$i18n.t('All Counties')}</option>
-				{#each counties as c}
-					<option value={c}>{c}</option>
-				{/each}
-			</select>
+			<Dropdown bind:show={showCountyMenu}>
+				<button
+					class="flex items-center gap-1 px-2 py-1 rounded-md text-xs border transition max-w-40 {countyFilter
+						? 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200'
+						: 'border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500'} hover:bg-gray-50 dark:hover:bg-gray-850"
+					title={countyFilter || $i18n.t('All Counties')}
+				>
+					<span class="truncate">{countyFilter || $i18n.t('All Counties')}</span>
+					<ChevronDown className="size-3 shrink-0" />
+				</button>
+
+				<div slot="content">
+					<DropdownMenu.Content
+						class="w-40 rounded-lg p-1 border border-gray-100 dark:border-gray-800 z-50 bg-white dark:bg-gray-900 dark:text-white shadow-lg max-h-60 overflow-y-auto scrollbar-thin"
+						sideOffset={6}
+						side="bottom"
+						align="start"
+						transition={flyAndScale}
+					>
+						<DropdownMenu.Item
+							class="flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-md"
+							on:click={() => selectCounty('')}
+						>
+							<span>{$i18n.t('All Counties')}</span>
+							{#if !countyFilter}
+								<Check className="size-3" />
+							{/if}
+						</DropdownMenu.Item>
+						{#each counties as c}
+							<DropdownMenu.Item
+								class="flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-md"
+								on:click={() => selectCounty(c)}
+							>
+								<span class="truncate">{c}</span>
+								{#if countyFilter === c}
+									<Check className="size-3 shrink-0" />
+								{/if}
+							</DropdownMenu.Item>
+						{/each}
+					</DropdownMenu.Content>
+				</div>
+			</Dropdown>
 
 			<span class="grow"></span>
 
-			<Tooltip content={$i18n.t('Requires station coordinates to enable')}>
+			<Tooltip className="flex cursor-not-allowed" content={$i18n.t('Not yet available')}>
+				<!-- 地图视图暂未开放：按钮保持灰色禁用；pointer-events-none 让 hover
+					落在外层 Tooltip 容器上，禁用按钮才不会吞掉悬浮提示。 -->
 				<button
-					class="px-2.5 py-1 rounded-md text-xs border border-gray-200 dark:border-gray-700 text-gray-300 dark:text-gray-600 cursor-not-allowed"
+					class="px-2.5 py-1 rounded-md text-xs border border-gray-200 dark:border-gray-700 text-gray-300 dark:text-gray-600 pointer-events-none"
 					disabled
 				>
 					{$i18n.t('Map View')}
@@ -224,9 +279,10 @@
 			</Tooltip>
 
 			<button
-				class="text-xs text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 {refreshing
+				class="text-xs text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-60 {refreshing
 					? 'animate-pulse'
 					: ''}"
+				disabled={refreshing}
 				on:click={() => load()}
 			>
 				{$i18n.t('Refresh')}
@@ -237,7 +293,9 @@
 		<div class="flex-1 min-h-0 overflow-auto rounded-xl border border-gray-100 dark:border-gray-800">
 			{#if alarms.length === 0}
 				<div class="flex flex-col items-center justify-center py-16 text-gray-400 dark:text-gray-500 text-sm">
-					{$i18n.t('No data available yet')}
+					{levelFilter.length > 0 || countyFilter
+						? $i18n.t('No alarms match the current filters')
+						: $i18n.t('No data available yet')}
 				</div>
 			{:else}
 				<table class="w-full text-sm">

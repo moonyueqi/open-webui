@@ -9,7 +9,17 @@ WF12H_OFFICIAL_NAME = "北京市气象台未来12小时预报产品"
 
 # 北京市（全市）版本：district 传入以下别名时，直接取 12h XML 里的「观象台」站，
 # 标题/文件名/概述里的地名统一显示为「北京市」，不再拼「XX区」。
-CITY_LEVEL_DISTRICT_ALIASES = {"北京市", "全市"}
+CITY_LEVEL_DISTRICT_ALIASES = {
+    "北京",
+    "北京市",
+    "全市",
+    "全北京",
+    "北京全市",
+    "北京地区",
+    "市区",
+    "本市",
+    "京",
+}
 CITY_LEVEL_STATION_NAME = "观象台"
 CITY_LEVEL_DISPLAY_NAME = "北京市"
 
@@ -30,6 +40,27 @@ from pydantic import BaseModel, Field
 
 
 XML_NAME_RE = re.compile(r"MSP2_BJ-MO_WF_ME_LNO_BJ_(\d{12})_00000-01201\.xml$")
+
+_DISTRICT_PREFIX_RE = re.compile(r"^(?:北京市|北京)(?=.)")
+_DISTRICT_SUFFIX_RE = re.compile(r"(?:市辖区|地区|区|县)$")
+
+
+def _normalize_district(raw: str) -> tuple[bool, str]:
+    """把调用方传来的地名归一化，返回 (是否市级, 去掉「区/县」后缀的区名)。
+
+    容忍「北京」「全市」「北京市海淀区」「海淀区」等写法：既避免把「北京市」当成区名
+    去 XML 里找站点（找不到就报错），也避免拼出「海淀区区」这种地名。
+    """
+    name = re.sub(r"\s+", "", raw or "")
+    if not name or name in CITY_LEVEL_DISTRICT_ALIASES:
+        return True, ""
+    name = _DISTRICT_PREFIX_RE.sub("", name)
+    if name in CITY_LEVEL_DISTRICT_ALIASES:
+        return True, ""
+    name = _DISTRICT_SUFFIX_RE.sub("", name) or name
+    if name in CITY_LEVEL_DISTRICT_ALIASES:
+        return True, ""
+    return False, name
 
 
 class Tools:
@@ -91,7 +122,7 @@ class Tools:
 
     async def generate_twelve_hour_forecast(
         self,
-        district: str,
+        district: str = "北京市",
         __user__: dict = None,
         __event_emitter__: Any = None,
         __request__=None,
@@ -110,12 +141,14 @@ class Tools:
         （包含真实下载链接 markdown）。你应当**原样**把 `reply_to_user` 输出给用户，不要在
         其中添加/删除/编造任何文件名、链接、起报时间、预报时效等元信息。
 
-        :param district: 行政区名称，如"密云"、"延庆"、"朝阳"等北京各区，或"观象台"等中心站；
-            如需生成北京市整体版本，传入"北京市"（直接取"观象台"站数据，标题/文件名/概述里
-            统一显示为"北京市"，不带"区"字）
+        :param district: 预报范围。用户说"北京市""北京""全市"，或者**没有指明任何具体
+            行政区**时，一律传"北京市"生成全市版本，**不要**自行替换成"海淀"等某个区。
+            只有用户明确点名某个区时才传该区名，如"密云"、"延庆"、"朝阳"，也可传"观象台"
+            等中心站名。"北京市"版本直接取"观象台"站数据，标题/文件名/概述里统一显示为
+            "北京市"，不带"区"字。参数支持"海淀区""北京市海淀区"这类写法，会自动归一化。
         :return: JSON 字符串，包含 status / district / filename / download_url / reply_to_user 等字段
         """
-        is_city_level = district.strip() in CITY_LEVEL_DISTRICT_ALIASES
+        is_city_level, district = _normalize_district(district)
         station_name = CITY_LEVEL_STATION_NAME if is_city_level else district
         display_name = CITY_LEVEL_DISPLAY_NAME if is_city_level else f"{district}区"
         narrative_name = CITY_LEVEL_DISPLAY_NAME if is_city_level else f"{district}地区"
@@ -140,7 +173,11 @@ class Tools:
             base_time = self._parse_base_time(xml_path)
             data_list, available = self._parse_xml(xml_path, station_name)
             if data_list is None:
-                hint = f"'{district}'（对应站点'{station_name}'）" if is_city_level else f"'{district}'"
+                hint = (
+                    f"'{display_name}'（对应站点'{station_name}'）"
+                    if is_city_level
+                    else f"'{district}'"
+                )
                 return json.dumps(
                     {
                         "error": f"{hint}不在当前预报数据覆盖范围内。可用地区：{'、'.join(sorted(available))}"
@@ -268,7 +305,7 @@ class Tools:
             return json.dumps(
                 {
                     "status": "success",
-                    "district": district,
+                    "district": display_name,
                     "filename": filename,
                     "download_url": url,
                     "data_sources": [WF12H_OFFICIAL_NAME],

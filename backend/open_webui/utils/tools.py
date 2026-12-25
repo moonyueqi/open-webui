@@ -245,6 +245,11 @@ async def get_tools(
                 )
 
             for spec in tool.specs:
+                # 兜底：老版本保存的 specs 可能包含单下划线私有辅助方法
+                # （数据库里的 specs 只有重新保存工具时才会重新生成），直接跳过
+                if spec.get("name", "").startswith("_"):
+                    continue
+
                 # TODO: Fix hack for OpenAI API
                 # Some times breaks OpenAI but others don't. Leaving the comment
                 for val in spec.get("parameters", {}).get("properties", {}).values():
@@ -798,8 +803,9 @@ def get_functions_from_tool(tool: object) -> list[Callable]:
             getattr(tool, func)
         )  # checks if the attribute is callable (a method or function).
         and not func.startswith(
-            "__"
-        )  # filters out special (dunder) methods like init, str, etc. — these are usually built-in functions of an object that you might not need to use directly.
+            "_"
+        )  # 同时过滤 dunder 与单下划线私有方法：工具类里 _ftp_download / _parse_xml
+        # 之类的内部辅助方法不应生成 spec 暴露给模型，否则模型会把它们当工具乱调。
         and not inspect.isclass(
             getattr(tool, func)
         )  # ensures that the callable is not a class itself, just a method or function.

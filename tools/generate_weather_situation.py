@@ -19,8 +19,39 @@ from pydantic import BaseModel, Field
 
 # 北京市（全市）版本：district 传入以下别名时，不再局限于单一区的行政边界，
 # 而是针对整张图分析北京全市范围的降水过程；标题/文件名统一显示为「北京市」。
-CITY_LEVEL_DISTRICT_ALIASES = {"北京市", "全市"}
+CITY_LEVEL_DISTRICT_ALIASES = {
+    "北京",
+    "北京市",
+    "全市",
+    "全北京",
+    "北京全市",
+    "北京地区",
+    "市区",
+    "本市",
+    "京",
+}
 CITY_LEVEL_DISPLAY_NAME = "北京市"
+
+_DISTRICT_PREFIX_RE = re.compile(r"^(?:北京市|北京)(?=.)")
+_DISTRICT_SUFFIX_RE = re.compile(r"(?:市辖区|地区|区|县)$")
+
+
+def _normalize_district(raw: str) -> tuple[bool, str]:
+    """把调用方传来的地名归一化，返回 (是否市级, 规范后的地名)。
+
+    容忍「北京」「全市」「北京市海淀区」「海淀区」等写法：市级统一归一到
+    「北京市」，区级统一去掉「区/县」后缀，避免拼出「海淀区区」这种地名。
+    """
+    name = re.sub(r"\s+", "", raw or "")
+    if not name or name in CITY_LEVEL_DISTRICT_ALIASES:
+        return True, CITY_LEVEL_DISPLAY_NAME
+    name = _DISTRICT_PREFIX_RE.sub("", name)
+    if name in CITY_LEVEL_DISTRICT_ALIASES:
+        return True, CITY_LEVEL_DISPLAY_NAME
+    name = _DISTRICT_SUFFIX_RE.sub("", name) or name
+    if name in CITY_LEVEL_DISTRICT_ALIASES:
+        return True, CITY_LEVEL_DISPLAY_NAME
+    return False, name
 
 
 class Tools:
@@ -70,7 +101,7 @@ class Tools:
 
     async def generate_weather_situation(
         self,
-        district: str,
+        district: str = "北京市",
         __user__: dict = None,
         __event_emitter__: callable = None,
         __request__=None,
@@ -88,9 +119,11 @@ class Tools:
         （包含真实下载链接 markdown）。你应当**原样**把 `reply_to_user` 输出给用户，不要改写成
         "点击此处下载文件"之类的通用文案，也不要添加/删除/编造任何文件名、链接等元信息。
 
-        :param district: 行政区名称，如"密云"、"延庆"、"海淀"、"朝阳"等北京各区；
-            如需针对全市降水过程做分析，传入"北京市"（不再局限于单一区的边界，
-            而是分析整张图上北京全市的降水分布，标题/文件名统一显示为"北京市"）
+        :param district: 分析范围。用户说"北京市""北京""全市"，或者**没有指明任何具体
+            行政区**时，一律传"北京市"（不再局限于单一区的边界，而是分析整张图上北京全市
+            的降水分布，标题/文件名统一显示为"北京市"），**不要**自行替换成"海淀"等某个区。
+            只有用户明确点名某个区时才传该区名，如"密云"、"延庆"、"海淀"、"朝阳"。
+            参数支持"海淀区""北京市海淀区"这类写法，会自动归一化。
         :return: JSON 字符串，包含 status / district / filename / download_url / reply_to_user 等字段
         """
         return await _generate_report(
@@ -143,7 +176,7 @@ async def _generate_report(
 ) -> str:
     cfg = KIND_CONFIG[kind]
     label = cfg["label"]
-    is_city_level = district.strip() in CITY_LEVEL_DISTRICT_ALIASES
+    is_city_level, district = _normalize_district(district)
     display_name = CITY_LEVEL_DISPLAY_NAME if is_city_level else f"{district}区"
 
     if event_emitter:

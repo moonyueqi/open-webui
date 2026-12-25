@@ -64,7 +64,8 @@
 	import FolderModal from './Sidebar/Folders/FolderModal.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
 	import PinnedModelList from './Sidebar/PinnedModelList.svelte';
-	import AlertTicker from './Sidebar/AlertTicker.svelte';
+	// 侧边栏滚动播报窗口尚未成熟，暂时注释掉；恢复时连同下方 <AlertTicker> 的注释一起打开。
+	// import AlertTicker from './Sidebar/AlertTicker.svelte';
 	import Note from '../icons/Note.svelte';
 	import ChatBubbleDotted from '../icons/ChatBubbleDotted.svelte';
 	import ChatBubbleDottedChecked from '../icons/ChatBubbleDottedChecked.svelte';
@@ -101,52 +102,47 @@
 	let showChannels = false;
 	let showFolders = false;
 
-	// 监测预警模块尚未成熟，本次先整体关闭（入口按钮 + 下方滚动播报），
-	// 等后续验证稳定后把这个开关打开即可恢复，不用再翻代码。
-	const ENABLE_MONITORING = false;
+	// 监测预警模块总开关（入口按钮 + 下方滚动播报）。
+	const ENABLE_MONITORING = true;
 
-	// 监测预警侧边栏播报：文案/跳转目标直接用后端 feed 接口返回的，
-	// 跟地面监测/闪电跃增预警页面里看到的是同一套措辞，不在前端二次编排。
-	let monitoringAlerts: { id: string; text: string; level?: string; target?: string }[] = [];
+	// 监测预警红点：地面监测 / 高空监测有新事件时，“监测预警”入口右侧闪一个红点；
+	// 点击入口即视为已读，红点消失。已读的事件 id 存在 localStorage 里，跨会话生效。
+	const MONITORING_SEEN_KEY = 'monitoring-alerts-seen-ids';
+	let hasNewMonitoringEvents = false;
+	let monitoringFeedIds: string[] = [];
 	let monitoringAlertsTimer: ReturnType<typeof setInterval> | null = null;
 
-	const levelToTickerLevel = (level: string | null): string => {
-		if (level === 'danger' || level === 'warning' || level === 'info') return level;
-		return 'info';
-	};
-
-	// 临时兜底样例数据：接口/网络异常拿不到真实数据时，先用这两条把播报效果展示出来，
-	// 方便预览。等真实数据链路稳定后，这段可以整段删掉。
-	const FALLBACK_MONITORING_ALERTS = [
-		{
-			id: 'demo-ground-1',
-			text: '北孙各庄 蓝色预警 · 30分钟雨量19.5mm',
-			level: 'info',
-			target: '/monitoring/ground?alarm_id=demo-ground-1'
-		},
-		{
-			id: 'demo-lightning-1',
-			text: '沧州市黄骅市；沧州市孟村回族自治县 闪电跃增预警 · 15:52',
-			level: 'warning',
-			target: '/monitoring/upper-air/lightning-jump?push_id=demo-push-1&event_id=demo-event-1'
+	const getSeenMonitoringIds = (): Set<string> => {
+		try {
+			return new Set(JSON.parse(localStorage.getItem(MONITORING_SEEN_KEY) ?? '[]'));
+		} catch {
+			return new Set();
 		}
-	];
+	};
 
 	const fetchMonitoringAlerts = async () => {
 		try {
 			const res = await getAlertsFeed(localStorage.token, 8);
-			const items = (res?.items ?? []).map((item: AlertFeedItem) => ({
-				id: item.id,
-				text: item.text,
-				level: levelToTickerLevel(item.level),
-				target: item.target
-			}));
-			monitoringAlerts = items.length > 0 ? items : FALLBACK_MONITORING_ALERTS;
+			const items: AlertFeedItem[] = res?.items ?? [];
+			monitoringFeedIds = items.map((item) => item.id);
+			const seen = getSeenMonitoringIds();
+			hasNewMonitoringEvents = monitoringFeedIds.some((id) => !seen.has(id));
 		} catch (e) {
-			// 监测预警数据是增值信息，拉取失败不应该影响侧边栏其它功能；先用样例数据兜底展示。
+			// 监测预警数据是增值信息，拉取失败不影响侧边栏其它功能，也不显示红点。
 			console.debug('Failed to fetch monitoring alerts feed:', e);
-			monitoringAlerts = FALLBACK_MONITORING_ALERTS;
 		}
+	};
+
+	const markMonitoringAlertsSeen = () => {
+		try {
+			const seen = getSeenMonitoringIds();
+			for (const id of monitoringFeedIds) seen.add(id);
+			// 只保留最近一批已读 id，避免 localStorage 无限增长。
+			localStorage.setItem(MONITORING_SEEN_KEY, JSON.stringify([...seen].slice(-100)));
+		} catch (e) {
+			console.debug('Failed to persist seen monitoring alerts:', e);
+		}
+		hasNewMonitoringEvents = false;
 	};
 
 	let folders = {};
@@ -1142,7 +1138,10 @@
 							id="sidebar-monitoring-button"
 							class="grow flex items-center space-x-3 rounded-lg px-2.5 py-2 hover:bg-sidebar-hover dark:hover:bg-gray-900 transition"
 							href="/monitoring"
-							on:click={itemClickHandler}
+							on:click={() => {
+								markMonitoringAlertsSeen();
+								itemClickHandler();
+							}}
 							draggable="false"
 							aria-label={$i18n.t('Monitoring & Alerts')}
 						>
@@ -1173,12 +1172,24 @@
 									{$i18n.t('Monitoring & Alerts')}
 								</div>
 							</div>
+
+							{#if hasNewMonitoringEvents}
+								<!-- 有新的地面/高空监测事件时闪红点，点击入口后消失 -->
+								<span class="relative flex size-2 self-center shrink-0" aria-hidden="true">
+									<span
+										class="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"
+									></span>
+									<span class="relative inline-flex size-2 rounded-full bg-red-500"></span>
+								</span>
+							{/if}
 						</a>
 					</div>
 
+					<!-- 滚动播报窗口尚未成熟，暂时注释掉；恢复时连同顶部 AlertTicker 的 import 一起打开。
 					<div class="mt-1">
 						<AlertTicker alerts={monitoringAlerts} />
 					</div>
+					-->
 				{/if}
 				</div>
 

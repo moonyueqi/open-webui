@@ -158,6 +158,22 @@ export const getLightningPushImageUrl = (id: string): string =>
 	`${WEBUI_API_BASE_URL}/monitoring/lightning/pushes/${id}/image`;
 
 ////////////////////
+// 京津冀预警图
+////////////////////
+
+export type JjjLatestResponse = {
+	available: boolean;
+	filename: string | null;
+	taken_at: number | null;
+};
+
+export const getJjjLatest = (token: string): Promise<JjjLatestResponse> =>
+	authedFetch(token, `/jjj/latest`);
+
+export const getJjjImageUrl = (filename: string): string =>
+	`${WEBUI_API_BASE_URL}/monitoring/jjj/image/${filename}`;
+
+////////////////////
 // 侧边栏播报 Feed
 ////////////////////
 

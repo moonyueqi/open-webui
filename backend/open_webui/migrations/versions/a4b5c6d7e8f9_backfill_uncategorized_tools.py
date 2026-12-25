@@ -1,7 +1,7 @@
 """Backfill category_id for tools left over from before tool_category existed
 
 Revision ID: a4b5c6d7e8f9
-Revises: f3a1b2c4d5e6
+Revises: b8f3a2c1d4e5
 Create Date: 2026-08-18 12:00:00.000000
 
 The e2b3c4d5f6a8 migration added the (nullable) `tool.category_id` column
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from open_webui.migrations.util import get_existing_tables
 
 revision: str = "a4b5c6d7e8f9"
-down_revision: Union[str, None] = "f3a1b2c4d5e6"
+down_revision: Union[str, None] = "b8f3a2c1d4e5"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

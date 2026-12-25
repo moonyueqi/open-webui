@@ -33,9 +33,9 @@ services:
       #    默认是 ftp 模式，不需要挂这个；保留示例方便联调。
       # - /opt/leadsee/BJ-240:/app/data/BJ-240:ro
       #
-      # 3) 公报 .doc 本地后备目录：仅在 BULLETIN_SOURCE_MODE=local 时生效。
-      #    默认 ftp 模式不挂这个。
-      # - ./bulletin:/app/data/bulletin:ro
+      # 3) 公报 .docx 预转换缓存：由独立的 bulletin-sync 服务写入（见下方服务定义），
+      #    本服务只读，用于天气报告工具直接读取，不再实时连 FTP/调用 LibreOffice。
+      - bulletin-docx-cache:/app/data/bulletin_docx_cache:ro
       #
       # 4) weather_pics：generate_forecast_from_folder 工具使用。
       #    上传/同步图片到宿主机这个目录，容器即可读到。
@@ -46,8 +46,20 @@ services:
       #
       # 5) 监测预警数据：FTP 实时推送落地目录，结构为
       #    年(4)/月(2)/日(2)/单位/产品/文件名，目录按需创建（当天没预警就没有对应目录）。
-      #    宿主机路径按实际部署改，例如 /data/AIuser。
-      # - ${MONITORING_DATA_HOST_DIR:-/data/AIuser}:/app/data/alarm:ro
+      #    宿主机路径按实际部署改（在 .env 里设置 MONITORING_DATA_HOST_DIR），默认 /data/AIuser。
+      - ${MONITORING_DATA_HOST_DIR:-/data/AIuser}:/app/data/alarm:ro
+      #
+      # 6) 京津冀预警图：数据湖挂载到部署服务器的本地目录，结构为
+      #    /O9000/WARNING/PIC/YYYY-MM-DD/warning_JJJ_YYYYMMDDHHMMSS.color.png，
+      #    容器内挂到同名路径，直接读文件不落库。
+      - ${JJJ_WARNING_PIC_HOST_DIR:-/O9000/WARNING/PIC}:/O9000/WARNING/PIC:ro
+      #
+      # 7) EC / GRAPES 模式图集：generate_forecast_from_folder 工具读取。
+      #    只挂宿主机 ${WEATHER_DATA_HOST_DIR}（默认 /data）下的 ecmwf/、grapes_gmf/
+      #    两个子目录（内部按起报时次 YYYYMMDDHH 分层），/data 下其他目录不进容器。
+      #    与 .env 中 WEATHER_DATA_ROOT=/pic_data 对应。
+      - ${WEATHER_DATA_HOST_DIR:-/data}/ecmwf:/pic_data/ecmwf:ro
+      - ${WEATHER_DATA_HOST_DIR:-/data}/grapes_gmf:/pic_data/grapes_gmf:ro
     ports:
       - ${OPEN_WEBUI_PORT:-3000}:8080
     # === 从 .env 加载完整业务配置 ===
@@ -77,10 +89,9 @@ services:
       - BJ240_FTP_DIR=${BJ240_FTP_DIR:-/cpzz/tqgb-12}
       - BJ240_FTP_TIMEOUT=${BJ240_FTP_TIMEOUT:-30}
       - BJ240_LOCAL_DIR=${BJ240_LOCAL_DIR:-/app/data/BJ-240}
-      # 公报 .doc 数据源（FTP 账号复用 BJ240_FTP_* 那一组）
-      - BULLETIN_SOURCE_MODE=${BULLETIN_SOURCE_MODE:-ftp}
-      - BULLETIN_FTP_DIR=${BULLETIN_FTP_DIR:-/cpzz/tqgb}
-      - BULLETIN_LOCAL_DIR=${BULLETIN_LOCAL_DIR:-/app/data/bulletin}
+      # 公报 .docx 预转换缓存目录：7 个天气报告工具只读这里，不再实时连 FTP/调用
+      # LibreOffice（那两步由独立的 bulletin-sync 服务离线完成，见下方服务定义）。
+      - BULLETIN_DOCX_CACHE_DIR=${BULLETIN_DOCX_CACHE_DIR:-/app/data/bulletin_docx_cache}
       # 业务数据根目录（容器内路径，工具代码读取）。
       # 与上面 volumes 段的挂载点一致；正常运维不需要改 .env 里的这一项。
       # dev-bj 沿用旧的 WEATHER_PICS_ROOT，未跟进 common 的 WEATHER_DATA_ROOT。
@@ -89,9 +100,49 @@ services:
       - MONITORING_DATA_ROOT=${MONITORING_DATA_ROOT:-/app/data/alarm}
       - MONITORING_SCAN_INTERVAL_SECONDS=${MONITORING_SCAN_INTERVAL_SECONDS:-60}
       - MONITORING_INGEST_ENABLED=${MONITORING_INGEST_ENABLED:-true}
+      # 京津冀预警图目录（容器内路径），与上面 volumes 段第 6 条挂载点一致。
+      - JJJ_WARNING_PIC_ROOT=${JJJ_WARNING_PIC_ROOT:-/O9000/WARNING/PIC}
     extra_hosts:
       - host.docker.internal:host-gateway
     restart: unless-stopped
 
+  # === 公报 .doc 预转换服务（独立容器，故意与主服务解耦）===
+  # 定时把「北京市气象台天气公报」.doc 转成 .docx 缓存到共享卷，天气报告工具从共享卷
+  # 直接读缓存，不用在处理用户请求时实时连 FTP + 调用 LibreOffice（那两步是同步阻塞
+  # 调用，连续调用容易卡死，历史上曾拖垮过整个后端）。
+  # 复用同一个镜像（已经装好 Python + LibreOffice），只是覆盖启动命令。
+  # 与 leadsee-webui 完全独立：主服务重启/重新构建/升级都不会影响这个容器，它会
+  # 一直按自己的节奏跑；反过来这个容器卡住/重启也不影响主服务处理用户请求。
+  bulletin-sync:
+    image: leadsee-webui:${WEBUI_DOCKER_TAG:-local}
+    container_name: leadsee-bulletin-sync
+    entrypoint: ["python3", "/app/scripts/bulletin_sync_service.py"]
+    volumes:
+      - bulletin-docx-cache:/app/data/bulletin_docx_cache
+      - bulletin-doc-mirror:/app/data/bulletin
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      - BULLETIN_SYNC_ENABLED=${BULLETIN_SYNC_ENABLED:-true}
+      - BULLETIN_SYNC_INTERVAL_SECONDS=${BULLETIN_SYNC_INTERVAL_SECONDS:-600}
+      - BULLETIN_DOCX_CACHE_DIR=${BULLETIN_DOCX_CACHE_DIR:-/app/data/bulletin_docx_cache}
+      - BULLETIN_SYNC_RETENTION_DAYS=${BULLETIN_SYNC_RETENTION_DAYS:-14}
+      - BULLETIN_SOURCE_MODE=${BULLETIN_SOURCE_MODE:-ftp}
+      - BULLETIN_FTP_DIR=${BULLETIN_FTP_DIR:-/cpzz/tqgb}
+      - BULLETIN_LOCAL_DIR=${BULLETIN_LOCAL_DIR:-/app/data/bulletin}
+      - BJ240_FTP_HOST=${BJ240_FTP_HOST:-10.225.3.71}
+      - BJ240_FTP_PORT=${BJ240_FTP_PORT:-21}
+      - BJ240_FTP_USER=${BJ240_FTP_USER:-FtpFiles}
+      - BJ240_FTP_PASSWORD=${BJ240_FTP_PASSWORD:-}
+      - BJ240_FTP_TIMEOUT=${BJ240_FTP_TIMEOUT:-30}
+      - SOFFICE_BIN=${SOFFICE_BIN:-soffice}
+      - SOFFICE_TIMEOUT=${SOFFICE_TIMEOUT:-60}
+    restart: unless-stopped
+
 volumes:
   leadsee-webui: {}
+  # 公报 .docx 预转换缓存：bulletin-sync 写，leadsee-webui 只读。
+  bulletin-docx-cache: {}
+  # 公报原始 .doc 镜像（排查问题用，仅 bulletin-sync 自己使用）。
+  bulletin-doc-mirror: {}

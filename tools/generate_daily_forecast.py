@@ -11,10 +11,8 @@ import os
 import re
 import io
 import json
-import glob
 import shutil
 import tempfile
-import subprocess
 from datetime import datetime, timedelta
 from typing import Any, Optional
 from xml.etree import ElementTree as ET
@@ -58,8 +56,22 @@ SLOT_LABEL_CN = {"morning": "上午", "noon": "中午", "afternoon": "下午"}
 # 当天内按时间从晚到早的优先级
 SLOT_ORDER_DESC = ["afternoon", "noon", "morning"]
 
-DOC_NAME_RE = re.compile(r"MSP2_BJ-MO_MDWB_ME_LNO_BJ_(\d{12})_00000-24012\.doc$")
+BULLETIN_DOCX_NAME_RE = re.compile(r"MSP2_BJ-MO_MDWB_ME_LNO_BJ_(\d{12})_00000-24012\.docx$")
 XML_NAME_RE = re.compile(r"MSP2_BJ-MO_WF_ME_LNO_BJ_(\d{12})_00000-24012\.xml$")
+
+# 当日预报产品只按区发布，不支持"北京市（全市）"版本。用户/模型传入以下市级说法时
+# 直接返回不支持的提示，避免把"北京"当成区名解析出"北京区气象台"这类错误文头。
+CITY_LEVEL_UNSUPPORTED_ALIASES = {
+    "北京",
+    "北京市",
+    "全市",
+    "全北京",
+    "北京全市",
+    "北京地区",
+    "市区",
+    "本市",
+    "京",
+}
 
 # 公报「二、未来一周天气预报」章节标题（容忍空白与编号写法差异）
 WEEK_SECTION_HEADING_RE = re.compile(r"未来一周.*天气预报")
@@ -86,20 +98,6 @@ class Tools:
         xml_ftp_dir: str = Field(
             default=os.environ.get("BJ240_FTP_DIR", "/cpzz/tqgb-12"),
             description="xml_source_mode=ftp 时使用：BJ-240 XML 在 FTP 上的目录",
-        )
-
-        # -------- 公报 .doc --------
-        bulletin_source_mode: str = Field(
-            default=os.environ.get("BULLETIN_SOURCE_MODE", "ftp"),
-            description="公报 .doc 数据源：local=读 bulletin_local_dir；ftp=登录 FTP 拉取",
-        )
-        bulletin_local_dir: str = Field(
-            default=os.environ.get("BULLETIN_LOCAL_DIR", "/app/data/bulletin"),
-            description="bulletin_source_mode=local 时使用：公报 .doc 所在目录绝对路径",
-        )
-        bulletin_ftp_dir: str = Field(
-            default=os.environ.get("BULLETIN_FTP_DIR", "/cpzz/tqgb"),
-            description="bulletin_source_mode=ftp 时使用：公报 .doc 在 FTP 上的目录",
         )
 
         # -------- FTP 公用账号（与 BJ240 工具复用同一台机器） --------
@@ -138,13 +136,14 @@ class Tools:
             default=int(os.environ.get("DAILY_MAX_BACKTRACK_DAYS", "2")),
             description="找不到当天可用版本时，最多向前回退几天",
         )
-        soffice_bin: str = Field(
-            default=os.environ.get("SOFFICE_BIN", "soffice"),
-            description="LibreOffice 可执行文件名/绝对路径（用于把 .doc 转 .docx）",
-        )
-        soffice_timeout: int = Field(
-            default=int(os.environ.get("SOFFICE_TIMEOUT", "60")),
-            description="soffice 转换超时（秒）",
+        bulletin_docx_cache_dir: str = Field(
+            default=os.environ.get("BULLETIN_DOCX_CACHE_DIR", "/app/data/bulletin_docx_cache"),
+            description=(
+                "独立的公报预转换服务(scripts/bulletin_sync_service.py)提前把公报 .doc 转换好"
+                "的 .docx 缓存目录，本工具只从这里读取，不再实时连 FTP 下载/调用 LibreOffice 转换"
+                "（那两步都是同步阻塞调用，连续调用容易卡死整个后端）。缓存里没有对应时间戳时"
+                "会直接报错提示稍后重试，不会退回实时转换。"
+            ),
         )
         debug: bool = Field(
             default=False,
@@ -183,12 +182,26 @@ class Tools:
         （包含真实下载链接 markdown）。你应当**原样**把 `reply_to_user` 输出给用户，不要在
         其中添加/删除/编造任何文件名、链接、起报时间、预报时效等元信息。
 
-        :param district: 行政区名称，如"密云"、"延庆"、"昌平"等北京各区
+        :param district: 行政区名称，如"密云"、"延庆"、"昌平"等北京各区。
+            本工具**不支持**"北京市"（全市）版本：用户要求生成北京市当日预报时，
+            **不要**擅自替换成某个区，直接原样传入即可，工具会返回"仅支持区级"的提示，
+            你把该提示转告用户。
         :param force_slot: 可选，强制 slot=morning/noon/afternoon。传值时只在该 slot 对应的所有
                            日期里回退查找（不会切到别的 slot）；不传则按当前时间自动选最新。
         :return: JSON 字符串，包含 status / district / filename / slot / version_time /
                  reply_to_user 等字段
         """
+        district = (district or "").strip()
+        if not district or district in CITY_LEVEL_UNSUPPORTED_ALIASES:
+            reply = (
+                "当日预报工具暂时不支持生成北京市（全市）版本，只支持各区，"
+                '如"海淀""朝阳""密云"等。请指定具体的区后重试。'
+            )
+            return json.dumps(
+                {"error": reply, "reply_to_user": reply, "message": reply},
+                ensure_ascii=False,
+            )
+
         emit = __event_emitter__
 
         await _status(
@@ -198,13 +211,7 @@ class Tools:
         )
 
         # ---------- 1. 列出两边所有候选时间戳 ----------
-        try:
-            bulletin_stamps = self._list_bulletin_stamps()
-        except Exception as e:
-            return _err(
-                f"列举{BULLETIN_OFFICIAL_NAME}目录失败：{e}",
-                debug=self.valves.debug,
-            )
+        bulletin_stamps = self._list_cached_bulletin_stamps()
 
         try:
             xml_stamps = self._list_xml_stamps()
@@ -216,8 +223,10 @@ class Tools:
 
         if not bulletin_stamps:
             return _err(
-                f"未找到任何{BULLETIN_OFFICIAL_NAME} .doc 文件"
-                f"（{self._bulletin_location_hint()}）"
+                f"本地{BULLETIN_OFFICIAL_NAME}预转换缓存目录为空"
+                f"（{self.valves.bulletin_docx_cache_dir}）。"
+                "请确认独立的公报预转换服务(bulletin-sync)是否已启动、能否连上FTP，"
+                "该服务正常运行后几分钟内会自动补上，无需重新部署本工具。"
             )
         if not xml_stamps:
             return _err(
@@ -242,9 +251,9 @@ class Tools:
             )
             return _err(
                 f"最近 {self.valves.max_backtrack_days + 1} 天内没有任何"
-                f"「{BULLETIN_OFFICIAL_NAME} + {WF240_OFFICIAL_NAME} 同一时刻均已就绪」"
+                f"「{BULLETIN_OFFICIAL_NAME}缓存 + {WF240_OFFICIAL_NAME} 同一时刻均已就绪」"
                 f"的版本（{scope}）。"
-                f"\n  {BULLETIN_OFFICIAL_NAME}已到时间戳：{sorted(bulletin_stamps)[-6:] or '无'}"
+                f"\n  {BULLETIN_OFFICIAL_NAME}缓存已有时间戳：{sorted(bulletin_stamps)[-6:] or '无'}"
                 f"\n  {WF240_OFFICIAL_NAME}已到时间戳：{sorted(xml_stamps)[-6:] or '无'}"
             )
         slot_name, chosen_dt = chosen
@@ -257,27 +266,31 @@ class Tools:
             False,
         )
 
-        # ---------- 3. 拉取该时刻的公报 .doc + 240 XML ----------
+        # ---------- 3. 拉取该时刻的 240 XML（公报改从本地预转换缓存读，不再实时下载）----------
         await _status(
             emit,
-            f"正在下载{BULLETIN_OFFICIAL_NAME}与{WF240_OFFICIAL_NAME}...",
+            f"正在下载{WF240_OFFICIAL_NAME}...",
             False,
         )
         try:
-            doc_local, xml_local, cleanup_paths = self._fetch_pair(stamp_str)
+            xml_local, cleanup_paths = self._fetch_xml(stamp_str)
         except Exception as e:
             return _err(f"下载数据文件失败：{e}", debug=self.valves.debug)
 
         try:
-            # ---------- 4. 转 .doc → .docx 并解析公报 ----------
+            # ---------- 4. 读取本地公报缓存并解析 ----------
             await _status(emit, f"正在解析{BULLETIN_OFFICIAL_NAME}内容...", False)
+            cached_docx = self._cached_bulletin_docx(stamp_str)
+            if not cached_docx:
+                return _err(
+                    f"{BULLETIN_OFFICIAL_NAME}缓存文件缺失（时间戳 {stamp_str}），"
+                    "可能刚好被后台清理任务删除，请稍后重试。"
+                )
             try:
-                bulletin_docx = self._doc_to_docx(doc_local)
-                cleanup_paths.append(os.path.dirname(bulletin_docx))
-                paragraphs = self._read_paragraphs(bulletin_docx)
+                paragraphs = self._read_paragraphs(cached_docx)
             except Exception as e:
                 return _err(
-                    f"{BULLETIN_OFFICIAL_NAME} .doc 转换/解析失败：{e}",
+                    f"{BULLETIN_OFFICIAL_NAME} .docx 解析失败：{e}",
                     debug=self.valves.debug,
                 )
 
@@ -439,37 +452,16 @@ class Tools:
         return None
 
     # ========================================================================
-    # 公报：列时间戳 / 取确切文件
+    # 公报：列本地预转换缓存里已就绪的时间戳
     # ========================================================================
-    def _list_bulletin_stamps(self) -> set[str]:
-        mode = (self.valves.bulletin_source_mode or "local").strip().lower()
-        if mode == "ftp":
-            return self._ftp_list_stamps(
-                self.valves.bulletin_ftp_dir, DOC_NAME_RE
-            )
-        return self._local_list_stamps(
-            self.valves.bulletin_local_dir, DOC_NAME_RE
-        )
-
-    def _fetch_bulletin(self, stamp_str: str) -> tuple[str, list[str]]:
-        """返回 (本地可读路径, 需要清理的临时路径列表)。"""
-        fname = f"MSP2_BJ-MO_MDWB_ME_LNO_BJ_{stamp_str}_00000-24012.doc"
-        mode = (self.valves.bulletin_source_mode or "local").strip().lower()
-        if mode == "ftp":
-            local = self._ftp_download(
-                self.valves.bulletin_ftp_dir, fname, suffix=".doc", prefix="bulletin_"
-            )
-            return local, [local]
-        full = os.path.join(self.valves.bulletin_local_dir, fname)
-        if not os.path.isfile(full):
-            raise FileNotFoundError(f"本地找不到公报文件：{full}")
-        return full, []
-
-    def _bulletin_location_hint(self) -> str:
-        mode = (self.valves.bulletin_source_mode or "local").strip().lower()
-        if mode == "ftp":
-            return f"ftp://{self.valves.ftp_host}:{self.valves.ftp_port}{self.valves.bulletin_ftp_dir}"
-        return self.valves.bulletin_local_dir
+    def _list_cached_bulletin_stamps(self) -> set[str]:
+        """列出本地公报 .docx 预转换缓存目录里已经就绪的时间戳。这里只做本地磁盘扫描，
+        不连 FTP、不调用 LibreOffice——公报的下载与转换全部由独立的
+        scripts/bulletin_sync_service.py 服务负责，本工具只消费缓存结果。"""
+        cache_dir = (self.valves.bulletin_docx_cache_dir or "").strip()
+        if not cache_dir:
+            return set()
+        return self._local_list_stamps(cache_dir, BULLETIN_DOCX_NAME_RE)
 
     # ========================================================================
     # BJ-240：列时间戳 / 取确切文件
@@ -498,19 +490,6 @@ class Tools:
         if mode == "ftp":
             return f"ftp://{self.valves.ftp_host}:{self.valves.ftp_port}{self.valves.xml_ftp_dir}"
         return self.valves.xml_dir
-
-    def _fetch_pair(self, stamp_str: str) -> tuple[str, str, list[str]]:
-        cleanup: list[str] = []
-        doc_local, c1 = self._fetch_bulletin(stamp_str)
-        cleanup.extend(c1)
-        try:
-            xml_local, c2 = self._fetch_xml(stamp_str)
-            cleanup.extend(c2)
-        except Exception:
-            for p in cleanup:
-                _safe_remove(p)
-            raise
-        return doc_local, xml_local, cleanup
 
     # ========================================================================
     # 本地 / FTP 共用：扫目录列时间戳、下载单个文件
@@ -542,7 +521,11 @@ class Tools:
                 else:
                     raise
             for name in names:
-                m = name_re.search(os.path.basename(name))
+                base = os.path.basename(name)
+                if not name_re.search(base):
+                    continue
+                # 时间戳单独抽取，不依赖 name_re 自带捕获组
+                m = re.search(r"_(\d{12})_", base)
                 if m:
                     out.add(m.group(1))
         finally:
@@ -577,51 +560,18 @@ class Tools:
                 ftp.close()
 
     # ========================================================================
-    # .doc → .docx，读段落
+    # 读取本地公报 .docx 预转换缓存
     # ========================================================================
-    def _doc_to_docx(self, doc_path: str) -> str:
-        out_dir = tempfile.mkdtemp(prefix="bulletin_docx_")
-        # 每次调用都用独立的 LibreOffice 用户配置目录（-env:UserInstallation），避免
-        # 多次/连续调用共享同一份 profile 抢同一把锁：上一次调用退出后 soffice.bin
-        # 有时不会立刻释放锁，导致紧接着的下一次调用卡死在"等锁"上——这个等待不受
-        # 下面 subprocess.run 的 timeout 约束（卡的是等锁，不是真的在转换文档），
-        # 会直接把整个后端事件循环拖住（工具是同步阻塞调用，不在线程池里跑）。
-        profile_dir = tempfile.mkdtemp(prefix="lo_profile_")
-        try:
-            subprocess.run(
-                [
-                    self.valves.soffice_bin,
-                    "--headless",
-                    "--norestore",
-                    f"-env:UserInstallation=file://{profile_dir}",
-                    "--convert-to", "docx",
-                    "--outdir", out_dir,
-                    doc_path,
-                ],
-                check=True,
-                timeout=self.valves.soffice_timeout,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-        except subprocess.CalledProcessError as e:
-            shutil.rmtree(out_dir, ignore_errors=True)
-            raise RuntimeError(
-                f"soffice 转换失败：{e.stderr.decode('utf-8', 'replace') if e.stderr else e}"
-            )
-        except FileNotFoundError:
-            shutil.rmtree(out_dir, ignore_errors=True)
-            raise RuntimeError(
-                f"找不到 soffice 可执行文件（{self.valves.soffice_bin}）。"
-                "请在 Valves 中配置 soffice_bin，或在系统中安装 LibreOffice。"
-            )
-        finally:
-            shutil.rmtree(profile_dir, ignore_errors=True)
-        # soffice 生成的文件名 = 原 basename + .docx
-        produced = glob.glob(os.path.join(out_dir, "*.docx"))
-        if not produced:
-            shutil.rmtree(out_dir, ignore_errors=True)
-            raise RuntimeError("soffice 没有产出 .docx 文件")
-        return produced[0]
+    def _cached_bulletin_docx(self, stamp: str) -> str | None:
+        """返回该时间戳在本地公报 .docx 预转换缓存目录里的路径（命中才返回，否则 None）。
+        本工具不再做实时 FTP 下载 + LibreOffice 转换，缓存没有就意味着这个时刻暂时不能用。"""
+        cache_dir = (self.valves.bulletin_docx_cache_dir or "").strip()
+        if not cache_dir:
+            return None
+        candidate = os.path.join(
+            cache_dir, f"MSP2_BJ-MO_MDWB_ME_LNO_BJ_{stamp}_00000-24012.docx"
+        )
+        return candidate if os.path.isfile(candidate) else None
 
     @staticmethod
     def _read_paragraphs(docx_path: str) -> list[str]:

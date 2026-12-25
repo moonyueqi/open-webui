@@ -171,6 +171,24 @@ class MonitoringGroundAlarmTable:
             row = db.get(MonitoringGroundAlarm, id)
             return MonitoringGroundAlarmModel.model_validate(row) if row else None
 
+    def get_latest_source_file(self, db: Optional[Session] = None) -> Optional[str]:
+        """最新一个推送文件的相对路径，库里还没有任何数据时返回 None。
+
+        按 observed_at 排序而不是 push_time：observed_at 是 NOT NULL 的观测时刻，
+        而 push_time 来自文件名、理论上可能解析失败为空。同一 observed_at 撞上
+        多个文件时再用 push_time 兜底区分。
+        """
+        with get_db_context(db) as db:
+            row = (
+                db.query(MonitoringGroundAlarm.source_file)
+                .order_by(
+                    MonitoringGroundAlarm.observed_at.desc(),
+                    MonitoringGroundAlarm.push_time.desc(),
+                )
+                .first()
+            )
+            return row[0] if row else None
+
     def list_alarms(
         self,
         level: Optional[list[str]] = None,
@@ -185,6 +203,18 @@ class MonitoringGroundAlarmTable:
     ) -> GroundAlarmListResponse:
         with get_db_context(db) as db:
             q = db.query(MonitoringGroundAlarm)
+
+            if latest_only:
+                # 每个推送文件都是"该时刻全部正在报警的站点"的完整快照，所以
+                # 当前状态 = 最新一个快照的全部行。不能跨快照按站点取最新一条：
+                # 那样一个站点只要历史上报过警就会永久留在列表里，雨量冻结在它
+                # 最后一次报警的时刻，统计卡片也会变成"历史累计"而不是当前值。
+                source_file = self.get_latest_source_file(db=db)
+                if source_file is None:
+                    return GroundAlarmListResponse(items=[], total=0)
+                q = q.filter(MonitoringGroundAlarm.source_file == source_file)
+
+            # 其余筛选条件一律作用在上面选定的范围内（latest_only 下即快照内筛选）。
             if level:
                 q = q.filter(MonitoringGroundAlarm.level.in_(level))
             if county:
@@ -197,31 +227,6 @@ class MonitoringGroundAlarmTable:
                 q = q.filter(MonitoringGroundAlarm.observed_at <= end)
 
             q = q.order_by(MonitoringGroundAlarm.observed_at.desc())
-
-            if latest_only:
-                # 每个站点只保留 observed_at 最大的一条，代表"当前状态"。
-                # 数据规模不大（按站点计，通常几十到几百），直接在 Python 侧规约，
-                # 避免用 station_id/observed_at 两个 IN 条件交叉匹配导致误配对。
-                rows = q.all()
-                latest_by_station: dict[str, MonitoringGroundAlarm] = {}
-                for row in rows:
-                    prev = latest_by_station.get(row.station_id)
-                    if prev is None or row.observed_at > prev.observed_at:
-                        latest_by_station[row.station_id] = row
-                items = sorted(
-                    latest_by_station.values(),
-                    key=lambda r: r.observed_at,
-                    reverse=True,
-                )
-                total = len(items)
-                if skip:
-                    items = items[skip:]
-                if limit:
-                    items = items[:limit]
-                return GroundAlarmListResponse(
-                    items=[MonitoringGroundAlarmModel.model_validate(r) for r in items],
-                    total=total,
-                )
 
             total = q.count()
             if skip:
@@ -238,7 +243,7 @@ class MonitoringGroundAlarmTable:
     def get_summary(
         self, db: Optional[Session] = None
     ) -> GroundAlarmSummaryResponse:
-        """基于"每站最新一条"的当前活跃告警，按等级/区县聚合。"""
+        """基于最新一个推送快照的当前告警，按等级/区县聚合。"""
         latest = self.list_alarms(latest_only=True, limit=10_000, db=db)
         by_level: dict[str, int] = {}
         counties = set()
@@ -261,7 +266,7 @@ class MonitoringGroundAlarmTable:
     def get_latest_feed_items(
         self, limit: int = 5, db: Optional[Session] = None
     ) -> list[MonitoringGroundAlarmModel]:
-        """给侧边栏 Ticker 用：每站最新一条，按时间倒序取前 N 条。"""
+        """给侧边栏 Ticker 用：最新一个推送快照里的站点，按时间倒序取前 N 条。"""
         latest = self.list_alarms(latest_only=True, limit=limit, db=db)
         return latest.items
 

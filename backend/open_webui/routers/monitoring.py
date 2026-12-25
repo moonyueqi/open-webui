@@ -1,9 +1,12 @@
 import os
+import re
 import logging
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from open_webui.models.users import UserModel
 from open_webui.models.monitoring import (
@@ -113,6 +116,96 @@ async def get_lightning_push_image(id: str, user: UserModel = Depends(get_verifi
             status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND
         )
     return FileResponse(abs_path, media_type="image/png")
+
+
+####################
+# 京津冀预警图
+####################
+# 数据湖挂载到服务器本地的目录，直接读文件不落库：
+#   {JJJ_WARNING_PIC_ROOT}/{YYYY-MM-DD}/warning_JJJ_{YYYYMMDDHHMMSS}.color.png
+
+JJJ_WARNING_PIC_ROOT = os.getenv("JJJ_WARNING_PIC_ROOT", "/O9000/WARNING/PIC")
+
+JJJ_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+JJJ_FILENAME_RE = re.compile(r"^warning_JJJ_(\d{14})\.color\.png$")
+
+
+class JjjLatestResponse(BaseModel):
+    available: bool
+    filename: Optional[str] = None
+    taken_at: Optional[int] = None  # epoch 纳秒，与其它监测接口的时间单位一致
+
+
+def _find_latest_jjj_image() -> Optional[str]:
+    """返回最新一张京津冀预警图的文件名。
+
+    日期目录倒序扫，命中第一个含有效图片的目录即停（当天没预警时目录可能
+    不存在或为空，继续往前找）。文件名里的 14 位时间戳按字典序比较即时间序。
+    """
+    root = JJJ_WARNING_PIC_ROOT
+    if not os.path.isdir(root):
+        return None
+    try:
+        date_dirs = sorted(
+            (d for d in os.listdir(root) if JJJ_DATE_DIR_RE.match(d)),
+            reverse=True,
+        )
+    except OSError:
+        return None
+    for date_dir in date_dirs:
+        try:
+            names = [
+                n
+                for n in os.listdir(os.path.join(root, date_dir))
+                if JJJ_FILENAME_RE.match(n)
+            ]
+        except OSError:
+            continue
+        if names:
+            return max(names)
+    return None
+
+
+def _jjj_taken_at_ns(filename: str) -> Optional[int]:
+    m = JJJ_FILENAME_RE.match(filename)
+    if not m:
+        return None
+    try:
+        dt = datetime.strptime(m.group(1), "%Y%m%d%H%M%S")
+        return int(dt.timestamp() * 1_000_000_000)
+    except ValueError:
+        return None
+
+
+@router.get("/jjj/latest", response_model=JjjLatestResponse)
+async def get_jjj_latest(user: UserModel = Depends(get_verified_user)):
+    filename = _find_latest_jjj_image()
+    if not filename:
+        return JjjLatestResponse(available=False)
+    return JjjLatestResponse(
+        available=True, filename=filename, taken_at=_jjj_taken_at_ns(filename)
+    )
+
+
+@router.get("/jjj/image/{filename}")
+async def get_jjj_image(
+    filename: str, user: UserModel = Depends(get_verified_user)
+):
+    # 文件名必须完全匹配产品命名规则，天然杜绝路径穿越；
+    # 落盘日期目录直接由文件名里的时间戳推出，不需要再扫目录。
+    m = JJJ_FILENAME_RE.match(filename)
+    if not m:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND
+        )
+    ts = m.group(1)
+    date_dir = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}"
+    path = os.path.join(JJJ_WARNING_PIC_ROOT, date_dir, filename)
+    if not os.path.isfile(path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND
+        )
+    return FileResponse(path, media_type="image/png")
 
 
 ####################
