@@ -41,6 +41,8 @@
 		socket
 	} from '$lib/stores';
 
+	import { refreshProductLatest, setProductUser } from '$lib/stores/products';
+
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
 	import SettingsModal from '$lib/components/chat/SettingsModal.svelte';
 	import ChangelogModal from '$lib/components/ChangelogModal.svelte';
@@ -54,6 +56,10 @@
 	let loaded = false;
 	let DB = null;
 	let localDBChats = [];
+
+	// 侧边栏「短临提醒/实况监测」未读红点：每分钟查一次最新期次编号
+	const PRODUCT_POLL_INTERVAL_MS = 60 * 1000;
+	let productPollTimer: ReturnType<typeof setInterval> | null = null;
 
 	let version;
 
@@ -421,11 +427,19 @@
 
 		$socket?.on('calendar:reminder', onCalendarReminder);
 
+		setProductUser($user?.id ?? null);
+		refreshProductLatest(localStorage.token);
+		productPollTimer = setInterval(
+			() => refreshProductLatest(localStorage.token),
+			PRODUCT_POLL_INTERVAL_MS
+		);
+
 		loaded = true;
 	});
 
 	onDestroy(() => {
 		$socket?.off('calendar:reminder', onCalendarReminder);
+		if (productPollTimer) clearInterval(productPollTimer);
 	});
 
 	const checkForVersionUpdates = async () => {

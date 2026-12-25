@@ -128,7 +128,18 @@ curl "http://localhost:8765/openapi.json" | head -c 500
 
 如果只想单独起 forecast 服务，编辑 `.env`：
 
-   生产场景使用 FTP：
+   生产场景（现行方式）：读服务器本地目录，跟 radar_push（雷达推送）用的是同一份风掣数据：
+
+   ```
+   DATA_SOURCE=local
+   LOCAL_BASE_DIR=/bigdata/fengche-suzhou
+   PATH_TEMPLATE={Y}/{Ym}/{ymd}/{ymd}T{HH}.nc
+   ```
+
+   目录结构形如 `/bigdata/fengche-suzhou/2026/202605/20260509/20260509T08.nc`（按 年 / 年月 /
+   年月日 三层分目录），由外部同步流程落盘，本服务只读挂载即可，不需要再连 FTP。
+
+   如果这台服务器没有该本地目录，可以切回旧的独立 FTP：
 
    ```
    DATA_SOURCE=ftp
@@ -140,17 +151,6 @@ curl "http://localhost:8765/openapi.json" | head -c 500
    FTP_BASE_DIR=/
    # 路径模板可省略，DATA_SOURCE=ftp 时默认就是下面这个：
    # PATH_TEMPLATE={Y}/{Ym}/{ymd}/{ymd}T{HH}.nc
-   ```
-
-   FTP 上的实际目录结构形如：
-   `/2026/202605/20260509/20260509T08.nc`（按 年 / 年月 / 年月日 三层分目录）。
-   服务会用模板 `{Y}/{Ym}/{ymd}/{ymd}T{HH}.nc` 自动构造路径。
-
-   或用本地挂载路径调试：
-
-   ```
-   DATA_SOURCE=local
-   LOCAL_BASE_DIR=/data/fengche
    ```
 
 2. 起服务（沿用统一 stack）：

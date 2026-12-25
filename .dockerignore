@@ -29,3 +29,26 @@ data/
 # 界面 "工作空间 → 工具" 处粘贴 tools/*.py 内容创建。
 # 镜像里留副本反而会和数据库版本不一致，造成排错混淆。
 tools/
+
+# MinerU 预处理服务是独立部署的（见 MinerU/docker/meteokb/），
+# 体积达数十 GB（含模型权重、Ventoy/venv 等），绝不能进主镜像构建上下文，
+# 否则会卡在 "transferring context" 传几十 G。
+MinerU/
+
+# 预处理服务的运行期任务数据（上传/产物），同样不属于主镜像
+.meteokb-data/
+
+# 内网部署导出的镜像 tar，勿打进上下文
+*.tar
+*.tar.zst
+*.tar.gz
+
+# 其它自建工具子项目源码（各自独立部署，不进主镜像）
+sz_tools/
+
+# 本地已生成的前端/打包产物：镜像内部会自己 npm run build，无需传进去。
+# dist/ 曾达 5GB+，是拖慢 "transferring context" 的主因之一。
+dist/
+build/
+/.svelte-kit
+.git/

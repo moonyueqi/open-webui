@@ -57,11 +57,7 @@ _FENGCHE_PREFIX = "风掣预报"
 
 
 def _split_fengche(text: str) -> tuple[str, str]:
-    """把文本按行拆成 (非风掣预报部分, 风掣预报段)。无该段则后者为空串。
-
-    识别以「风掣预报」（兼容行首 emoji/符号前缀）为首行、直至文本末尾的连续块为
-    风掣预报段（首行概况 + 逐区明细）。若未出现该前缀则整体归入非风掣预报部分。
-    """
+    """按行拆成 (非风掣部分, 风掣预报段)：含「风掣预报」的行起至文末为风掣段，无则后者为空串。"""
     lines = text.splitlines()
     start = next((i for i, ln in enumerate(lines) if _FENGCHE_PREFIX in ln), None)
     if start is None:

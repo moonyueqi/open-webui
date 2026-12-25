@@ -1,0 +1,19 @@
+services:
+  agsz-forecast:
+    build:
+      context: ..
+      dockerfile: tool_server/Dockerfile
+    image: agsz-forecast:latest
+    container_name: agsz-forecast
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - /bigdata/agsz:/bigdata/agsz:ro
+    ports:
+      - "8767:8767"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8767/health').read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

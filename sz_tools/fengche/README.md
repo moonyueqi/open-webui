@@ -54,9 +54,10 @@ fengche/
             │                                     │
             │ FTP / 本地                          │ FTP / 本地
             ▼                                     ▼
-   ┌────────────────────────────────────────────────────────┐
-   │  风掣 NetCDF（FTP 10.127.13.197:2123 或 data_samples/）│
-   └────────────────────────────────────────────────────────┘
+   ┌────────────────────────────────────────────────────────────────┐
+   │  风掣 NetCDF：生产走服务器本地 /bigdata/fengche-suzhou/（与雷达推送  │
+   │  共用同一份数据）；开发/测试用 data_samples/；也可切回独立 FTP 兜底  │
+   └────────────────────────────────────────────────────────────────┘
 ```
 
 > warning_server 依赖 tool_server 的 `datasource` / `forecast_finder`（共享 FTP/本地读取层），所以两个服务必须同时构建。
@@ -87,7 +88,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pack_fengche.ps1
 # 服务器
 unzip fengche_deploy_*.zip
 cd fengche_deploy
-cp .env.fengche.example .env.fengche && vi .env.fengche   # 填 FTP 密码
+cp .env.fengche.example .env.fengche && vi .env.fengche   # 默认读本地 /bigdata/fengche-suzhou，通常不用改
 docker compose -f docker-compose.fengche.yml --env-file .env.fengche up -d --build
 ```
 

@@ -197,11 +197,15 @@ RUN set -eux; \
         python -c "import os; from faster_whisper import WhisperModel; WhisperModel(os.environ['WHISPER_MODEL'], device='cpu', compute_type='int8', download_root=os.environ['WHISPER_MODEL_DIR'])"; \
     else \
         # CPU：torch 走阿里云 pytorch-wheels CPU 子站；其他依赖走清华 PyPI
-        pip3 install 'torch<=2.9.1' torchvision torchaudio \
+        # torch 版本必须与 requirements.txt 里的 pin 一致，否则下面的 uv 会认为不满足而重装；
+        # 清华源的默认 torch 是 CUDA 版，重装会额外拖进 4.3GB 的 nvidia-* 依赖。
+        # uv 也要带上同一个 --find-links：即便将来 pin 变了，它仍会优先取 +cpu 轮子。
+        pip3 install 'torch==2.10.0' torchvision torchaudio \
             --find-links https://mirrors.aliyun.com/pytorch-wheels/cpu/ \
             --index-url https://pypi.tuna.tsinghua.edu.cn/simple --no-cache-dir; \
         uv pip install --system -r requirements.txt --no-cache-dir \
-            --index-url https://pypi.tuna.tsinghua.edu.cn/simple; \
+            --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+            --find-links https://mirrors.aliyun.com/pytorch-wheels/cpu/; \
         if [ "$USE_SLIM" != "true" ]; then \
             python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ['RAG_EMBEDDING_MODEL'], device='cpu')"; \
             python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ.get('AUXILIARY_EMBEDDING_MODEL', 'TaylorAI/bge-micro-v2'), device='cpu')"; \

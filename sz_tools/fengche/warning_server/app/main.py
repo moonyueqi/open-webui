@@ -11,7 +11,6 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-# 复用风掣预报工具的最近预报检索器
 from fengche_tool_server.app.forecast_finder import find_latest_forecast
 
 from . import __version__
@@ -78,7 +77,10 @@ class WarningRequest(BaseModel):
         description=(
             "待评估的区代码列表，省略则评估苏州全部 10 个区。可选值："
             "gusu / huqiu(兼容历史 gaoxin) / wuzhong / xiangcheng / wujiang / sip / "
-            "changshu / zhangjiagang / kunshan / taicang"
+            "changshu / zhangjiagang / kunshan / taicang。"
+            "传入未识别的代码不会报错崩溃，但会被跳过：全部无法识别时返回 "
+            "error=unknown_districts；部分无法识别时，响应 query.unknown_districts "
+            "字段会列出被跳过的代码。"
         ),
     )
     gs_coverage_ratio: Optional[float] = Field(
@@ -126,8 +128,7 @@ def _parse_now(request_time_iso: Optional[str], tz_name: str) -> datetime:
 
 def _do_warning(req: WarningRequest) -> Dict[str, Any]:
     now_local = _parse_now(req.request_time_iso, SETTINGS.timezone)
-    # 覆盖率门槛参数已弃用：当前版本固定按"任意格点达标即触发"判定，
-    # 仍透传 0.0 给评估函数，仅作为占位（评估函数已忽略该值）。
+    # 覆盖率门槛已弃用，固定传 0.0 占位（评估函数已忽略该值）
     gs_ratio = 0.0
     rain_ratio = 0.0
     if req.gs_coverage_ratio is not None or req.rain_coverage_ratio is not None:
@@ -141,7 +142,33 @@ def _do_warning(req: WarningRequest) -> Dict[str, Any]:
         now_local.isoformat(), req.districts,
     )
 
-    # 1) 找最近一份预报
+    # 解析别名为主 code、去重保序，并把未识别的 code 挑出来单独提示
+    requested_codes: Optional[List[str]] = None
+    unknown_codes: List[str] = []
+    known_codes = REGISTRY.district_codes()
+    if req.districts:
+        seen = set()
+        requested_codes = []
+        for c in req.districts:
+            primary = REGISTRY.resolve_code(c)
+            if primary not in known_codes:
+                unknown_codes.append(c)
+                continue
+            if primary not in seen:
+                seen.add(primary)
+                requested_codes.append(primary)
+
+        if not requested_codes:
+            return {
+                "error": "unknown_districts",
+                "hint": (
+                    f"传入的区代码 {unknown_codes} 均未识别，未评估任何区。"
+                    f"可用区代码：{known_codes}。"
+                ),
+                "requested_districts": req.districts,
+                "known_districts": known_codes,
+            }
+
     found = find_latest_forecast(
         DATASOURCE,
         now_local,
@@ -161,7 +188,6 @@ def _do_warning(req: WarningRequest) -> Dict[str, Any]:
             },
         )
 
-    # 2) 读 .nc 全网格
     try:
         nc_bytes = DATASOURCE.open_binary(found.relative_path)
     except FileNotFoundError as e:
@@ -190,19 +216,8 @@ def _do_warning(req: WarningRequest) -> Dict[str, Any]:
             },
         )
 
-    # 3) 生成（或取缓存）各区掩膜
-    masks = REGISTRY.build_for_grid(grid.lat_arr, grid.lon_arr)
+    masks = REGISTRY.build_for_grid(grid.lat_arr, grid.lon_arr)  # 按网格缓存，重复请求不重算
 
-    # 4) 区域评估（先把别名 code 解析为主 code，并去重保序）
-    requested_codes: Optional[List[str]] = None
-    if req.districts:
-        seen = set()
-        requested_codes = []
-        for c in req.districts:
-            primary = REGISTRY.resolve_code(c)
-            if primary not in seen:
-                seen.add(primary)
-                requested_codes.append(primary)
     districts_out = evaluate_all(
         grid=grid,
         masks=masks,
@@ -212,7 +227,6 @@ def _do_warning(req: WarningRequest) -> Dict[str, Any]:
         districts=requested_codes,
     )
 
-    # 5) 摘要
     forecast_hours = int(grid.gs.shape[0])
     summary = build_summary(
         issue_time=grid.issue_time,
@@ -226,6 +240,7 @@ def _do_warning(req: WarningRequest) -> Dict[str, Any]:
             "trigger_mode": "any_point_hit",
             "trigger_mode_desc": "区内任意格点达到阈值即提示发布对应级别预警信号",
             "districts": list(districts_out.keys()),
+            "unknown_districts": unknown_codes,
         },
         "forecast_source": {
             "issue_time": grid.issue_time.isoformat(),

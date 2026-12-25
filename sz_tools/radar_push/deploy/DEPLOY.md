@@ -105,7 +105,73 @@ docker compose --env-file .env up -d --build
 
 ---
 
-## 六、日常运维
+## 六、AI预报员短临提醒卡片图（可选，需与 open-webui 同机部署）
+
+如果这台机器也部署了 open-webui（`leadsee-webui`），可以让 radar_push 每次推送时顺便
+拼一张"短临提醒"卡片图，落到与 open-webui 共享的宿主机目录，供聊天里的
+`ai_forecaster_alert_tool` 工具展示最新/历史几期短临提醒。
+
+1. 在宿主机建共享目录（两个 compose 项目都要能写/读到）：
+   ```bash
+   mkdir -p /root/opt/data/pic/radar-push
+   ```
+2. `radar_push/deploy/.env` 确认（默认已开启）：
+   ```ini
+   CARD_ENABLED=true
+   AI_FORECASTER_HOST_DIR=/root/opt/data/pic/radar-push
+   ```
+3. open-webui 那边的 `.env`（仓库根目录）配同一个路径：
+   ```ini
+   AI_FORECASTER_HOST_DIR=/root/opt/data/pic/radar-push
+   ```
+   然后 `docker compose up -d` 重建 `leadsee-webui` 容器使新挂载生效。
+4. 验证：等一次真实推送后，`ls /root/opt/data/pic/radar-push/` 应该能看到形如
+   `08021536.png` 的文件；`curl http://localhost:8770/health` 的
+   `runtime.last_card` 字段会显示最近一次生成结果。
+5. 卡片里的吉祥物/装饰小图目前是占位的，把对应 PNG 放到
+   `radar_push/data/mascots/`（文件名见该目录 `README.md`）后 `docker compose up -d --build`
+   重新构建镜像即可生效。
+
+不需要这个功能就把 `CARD_ENABLED` 设为 `false`，不影响企业微信推送和 FTP 上传。
+
+---
+
+## 七、推送结果本地归档
+
+先明确一次推送到底产出几份、都落在哪（三处互相独立，任一处失败不影响其余）：
+
+| 用途 | 宿主机目录 | 容器内目录 | 命名 | 保留 |
+| --- | --- | --- | --- | --- |
+| 本地产品归档（本节） | `/root/opt/data/product/radar-push` | `/app/output/product` | `radar_YYYYMMDD_HHMM.txt` + `.png` | txt/png 各 1000 |
+| 卡片图（见第六节） | `/root/opt/data/pic/radar-push` | `/app/output/ai_forecaster_demo` | `MMDDHHMM.png` | 300 |
+| FTP 上传 | 远程 `data/image/radar` | — | `radar_YYYYMMDD_HHMM.txt` / `.png` | 不清理 |
+
+时间戳一律是观测时刻（北京时）。卡片图命名不带年份和前缀，是
+`ai_forecaster_alert_tool` 约定的扫描格式，不要改。
+
+本节说的是第一份：每次推送把文案 TXT + 雷达图 PNG 各存一份到宿主机产品目录，
+供其它系统（含 open-webui 侧边栏的「短临提醒」页）直接取用。
+
+1. 建目录：
+   ```bash
+   mkdir -p /root/opt/data/product/radar-push
+   ```
+2. `.env` 确认（默认已开启）：
+   ```ini
+   ARCHIVE_ENABLED=true
+   PRODUCT_ARCHIVE_HOST_DIR=/root/opt/data/product/radar-push
+   ARCHIVE_MAX_KEEP=1000
+   ```
+3. `docker compose --env-file .env up -d` 使挂载生效。
+4. 验证：等一次真实推送后 `ls /root/opt/data/product/radar-push/`，应看到
+   `radar_20260815_1430.txt` 与 `radar_20260815_1430.png`；
+   `curl http://localhost:8770/health` 的 `runtime.last_archive` 显示最近一次归档结果。
+
+写盘失败只记日志、不影响企业微信推送和 FTP 上传；不需要就把 `ARCHIVE_ENABLED` 设为 `false`。
+
+---
+
+## 八、日常运维
 
 ```bash
 # 查看状态
@@ -129,7 +195,7 @@ cat /opt/radar_push/state/dedup_state.json
 
 ---
 
-## 七、常见问题
+## 九、常见问题
 
 | 现象 | 排查 |
 |------|------|
@@ -139,10 +205,15 @@ cat /opt/radar_push/state/dedup_state.json
 | 企业微信不收消息 | 用上面的 curl 单测 webhook；检查群机器人是否被移除/key 是否失效 |
 | 图片发不出 | 日志若报"超过2MB"则需调低 plotter dpi；正常实况图约 160KB 不会触发 |
 | 推送太频繁/太少 | 调 `.env` 的阈值（STRONG_DBZ / 里程碑 / REDALERT_DBZ）后重启 |
+| 卡片图没生成 | 确认 `CARD_ENABLED=true`；日志搜 `render alert card failed` 看具体报错 |
+| 产品目录里没有 txt/png | 确认 `ARCHIVE_ENABLED=true` 且宿主机目录存在；日志搜 `产品归档写入` 看是否权限不足 |
+| open-webui 里看不到卡片图 | 确认两边 `.env` 的 `AI_FORECASTER_HOST_DIR` 是同一路径，且 open-webui 容器已用新挂载重建过 |
+| 没有「实况提醒」行 | 一个小时窗口要 6 个十分钟时次全部就绪，缺一个就整行省略。日志搜 `no complete obs window` 看缺哪个时次；`/health` 的 `last_obs.reason` 为 `no_qualifying_station` 则是确实没到 20mm/7 级 |
+| 实况雨量明显偏小 | 确认读的是「10分钟累积降水量(修正)」列而非「小时降水量」——后者是整点归零的时内累计。日志 `obs xlsx parsed` 会打印实际命中的列名 |
 
 ---
 
-## 八、端口说明
+## 十、端口说明
 
 服务在容器内监听 8770，compose 映射到宿主机 8770。
 仅用于 `/health` 探活，不对外提供业务接口。如需改端口，改 compose 的 `ports` 和

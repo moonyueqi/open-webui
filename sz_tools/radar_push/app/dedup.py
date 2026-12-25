@@ -152,8 +152,7 @@ class DedupManager:
         if observed_level > track.last_level:
             should = True
             reasons.append(f"等级上升至{observed_level}dBZ")
-        # ≥45dBZ：只要当前维持在红色级别就持续产生推送理由（首次达到 / 维持均推），
-        #   实际推送频率由全局节流窗口（push_window_minutes）兜底控制。
+        # ≥45dBZ 维持期间持续产生推送理由，实际频率由全局节流窗口兜底。
         if observed_max_dbz >= self.redalert_dbz:
             should = True
             reasons.append("达到≥45dBZ" if not track.redalert else "维持≥45dBZ")
@@ -203,8 +202,7 @@ class DedupManager:
             should = True
             reasons.append(f"等级上升至{observed_level}dBZ")
 
-        # ≥45dBZ：只要当前维持在红色级别就持续产生推送理由（与 decide_district 一致），
-        #   实际推送频率由全局节流窗口兜底控制。
+        # ≥45dBZ 维持期间持续产生推送理由（与 decide_district 一致）。
         if observed_max_dbz >= self.redalert_dbz:
             should = True
             reasons.append("达到≥45dBZ" if not track.redalert else "维持≥45dBZ")

@@ -6,6 +6,7 @@ import io
 import logging
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ import numpy as np
 from fastapi import FastAPI
 
 from . import __version__
+from .archive import ProductArchive
 from .config import load_settings
 from .datasource import (
     build_datasource,
@@ -31,13 +33,14 @@ from .extrapolation import analyze_extrapolation, threat_score
 from .fengche_finder import find_forecast_for_target, resolve_target_start
 from .fengche_rain import build_rainfall_forecast_line
 from .fengche_reader import read_tp_at_lead
+from .card_render import render_alert_card, save_card
 from .ftp_uploader import FtpUploader
 from .geo import GeoRegistry
 from .llm_polish import polish_text
 from .nc_reader import read_et, read_treref, read_z
 from .notifier import WecomNotifier
-from .obs_finder import find_obs_for_observe_time
-from .obs_reader import read_obs_xlsx
+from .obs_finder import find_obs_window
+from .obs_reader import ObsSlotReading, aggregate_window, read_obs_slot
 from .obs_realtime import build_realtime_line
 from .plotter import render_radar_png
 from .radar_finder import find_latest_z, has_et, has_treref
@@ -65,6 +68,9 @@ _runtime: Dict[str, object] = {
     "last_throttled": None,    # 最近一次被节流抑制的时间戳
     "ftp_uploads": 0,          # FTP 上传成功次数
     "last_ftp": None,          # 最近一次 FTP 上传结果
+    "archive_saves": 0,        # 本地产品目录归档成功次数
+    "last_archive": None,      # 最近一次归档结果
+    "last_card": None,         # 最近一次"短临提醒"卡片图生成结果
     "fengche_hits": 0,         # 风掣预报成功生成（命中文件并产出文案）的次数
     "fengche_misses": 0,       # 风掣启用但未命中文件/解析失败、回退占位符的次数
     "last_fengche": None,      # 最近一次风掣预报结果摘要
@@ -72,6 +78,9 @@ _runtime: Dict[str, object] = {
     "obs_misses": 0,           # 实况启用但未命中文件/无达标/解析失败的次数
     "last_obs": None,          # 最近一次实况提醒结果摘要
 }
+
+# 实况时次解析缓存条数：相邻两次推送的小时窗口重叠 5/6，缓存可省掉重复的 xlsx 解析。
+_OBS_CACHE_MAX = 24
 
 
 class RadarPushWorker:
@@ -91,6 +100,7 @@ class RadarPushWorker:
         self.geo = GeoRegistry()
         self.notifier = WecomNotifier(self.settings.wecom_webhook_url)
         self.ftp = FtpUploader(self.settings.ftp)
+        self.archive = ProductArchive(self.settings.archive)
         self.dedup = DedupManager(
             self.settings.state_dir,
             level_step=self.settings.thresholds.level_step_dbz,
@@ -102,6 +112,7 @@ class RadarPushWorker:
         self.tz = ZoneInfo(self.settings.timezone)
         self._last_ts: Optional[str] = None
         self._stop = threading.Event()
+        self._obs_cache: "OrderedDict[str, List[ObsSlotReading]]" = OrderedDict()
 
     def run_forever(self):
         log.info("RadarPushWorker started (interval=%ds, source=%s)",
@@ -127,8 +138,7 @@ class RadarPushWorker:
         if rf.timestamp == self._last_ts:
             return
 
-        # 仅当 _process_timestamp 返回 True（完整处理结束）才标记已处理；
-        # 返回 False（数据未就绪）或抛异常时不标记，下一轮重试。
+        # 仅当返回 True（完整处理）才标记已处理；False/异常不标记，下轮重试。
         try:
             processed = self._process_timestamp(rf)
         except Exception:
@@ -139,8 +149,7 @@ class RadarPushWorker:
             _runtime["last_processed_ts"] = rf.timestamp
 
     def _process_timestamp(self, rf) -> bool:
-        """处理单个时次。返回 True 表示已完整处理（可标记为已处理），
-        返回 False 表示数据未就绪、本时次应在下一轮重试。"""
+        """处理单个时次。True=已完整处理；False=数据未就绪，下轮重试。"""
         observe_time = rf.dt_utc.astimezone(self.tz)
         log.info("processing Z ts=%s observe=%s", rf.timestamp, observe_time.isoformat())
 
@@ -327,8 +336,8 @@ class RadarPushWorker:
 
         decisions = []
 
-        # 「市外逼近」推送须外推会入市、或市内已有真对流强回波；否则不调用
-        # decide_approach，避免里程碑/等级状态被提前推进、日后真逼近时漏掉首次推送。
+        # 「市外逼近」须外推会入市或市内已有强回波才调 decide_approach，
+        # 避免里程碑/等级状态被提前推进、日后真逼近时漏掉首次推送。
         city_has_strong_now = bool((valid_strong & masks.city).any())
         approach_affects_city = will_enter or city_has_strong_now
 
@@ -427,9 +436,10 @@ class RadarPushWorker:
             convective_cr = strongest.robust_dbz
             convective_et = city_et_max
 
-        # 实况提醒行：按观测时刻取地面站点实况（市内/上游侧最大小时雨强 + 阵风）
+        # 实况提醒行：按观测时刻取地面站点实况（市内 + 上游侧的最大小时雨强 / 极大风）
         realtime_line = self._build_realtime_line(
             observe_time, direction, current_centroid,
+            allow_outside=will_enter_final,
         )
 
         template_text = build_alert_text(
@@ -480,6 +490,24 @@ class RadarPushWorker:
         except Exception as e:
             log.exception("render png failed: %s", e)
 
+        # "短临提醒"卡片图，供 ai_forecaster_alert_tool 展示；失败只记日志。
+        if self.settings.card.enabled and png is not None:
+            try:
+                card_bytes = render_alert_card(
+                    radar_png=png, alert_text=text, observe_time=observe_time,
+                )
+                card_path = save_card(
+                    card_bytes, observe_time,
+                    self.settings.card.output_dir, self.settings.card.max_keep,
+                )
+                _runtime["last_card"] = {
+                    "ts": rf.timestamp,
+                    "path": card_path,
+                    "time": datetime.now(self.tz).isoformat(),
+                }
+            except Exception as e:
+                log.exception("render alert card failed: %s", e)
+
         ok = self.notifier.send_alert(text, png)
         if ok:
             self.dedup.mark_pushed(now_ts)
@@ -492,9 +520,27 @@ class RadarPushWorker:
                 "text": text,
             }
 
+        base_name = f"radar_{observe_time.strftime('%Y%m%d_%H%M')}"
+
+        # 另存一份到本机产品目录（挂到宿主机供其它系统取用），失败只记日志
+        if self.archive.enabled:
+            try:
+                saved = self.archive.save_alert(
+                    base_name=base_name, text=text, png_bytes=png,
+                )
+                _runtime["last_archive"] = {
+                    "ts": rf.timestamp,
+                    "base_name": base_name,
+                    "files": saved,
+                    "time": datetime.now(self.tz).isoformat(),
+                }
+                if saved:
+                    _runtime["archive_saves"] = int(_runtime["archive_saves"]) + 1
+            except Exception as e:
+                log.exception("产品归档异常（已忽略，不影响推送）: %s", e)
+
         # 上传推送结果到 FTP，与企业微信解耦：失败只记日志、不影响主流程
         if self.ftp.enabled:
-            base_name = f"radar_{observe_time.strftime('%Y%m%d_%H%M')}"
             try:
                 up_ok = self.ftp.upload_alert(
                     base_name=base_name, text=text, png_bytes=png,
@@ -512,38 +558,55 @@ class RadarPushWorker:
 
         return True
 
+    def _read_obs_slot_cached(self, relative_path: str) -> List[ObsSlotReading]:
+        """解析一个实况时次文件，按相对路径缓存（同一时刻的快照内容固定）。"""
+        cached = self._obs_cache.get(relative_path)
+        if cached is not None:
+            self._obs_cache.move_to_end(relative_path)
+            return cached
+        raw = self.obs_ds.open_binary(relative_path)
+        readings = read_obs_slot(io.BytesIO(raw))
+        self._obs_cache[relative_path] = readings
+        while len(self._obs_cache) > _OBS_CACHE_MAX:
+            self._obs_cache.popitem(last=False)
+        return readings
+
     def _build_realtime_line(
         self,
         observe_time: datetime,
         direction: str,
         echo_centroid: Optional[tuple] = None,
+        allow_outside: bool = True,
     ) -> str:
-        """生成「实况提醒」行。未启用/找不到文件/无达标实况/异常 → 返回空串。
+        """生成「实况提醒」行。未启用/时次不齐/无达标实况/异常 → 返回空串。
 
-        实况文件名时间为 UTC、记录过去 1 小时累计雨量；窗口由观测时刻对齐推出。
-        echo_centroid 为回波主威胁团质心 (lat, lon)，direction=少动时按回波位置定上游侧。
+        echo_centroid 为回波主威胁团质心 (lat, lon)，direction=少动时按回波位置定上游侧；
+        allow_outside=False（对我市无明显影响）时只看市内站点。
         """
         if self.obs_ds is None:
             return ""
         obs = self.settings.obs
         try:
-            found = find_obs_for_observe_time(
+            found = find_obs_window(
                 self.obs_ds,
                 observe_time=observe_time,
                 path_template=obs.path_template,
-                half_hour_boundary=obs.half_hour_boundary,
                 obs_step_minutes=obs.step_minutes,
-                max_lookback_minutes=obs.max_lookback_minutes,
             )
             if found is None:
-                self._record_obs(ok=False, reason="no_obs_file")
+                self._record_obs(ok=False, reason="incomplete_obs_window")
                 return ""
 
-            raw = self.obs_ds.open_binary(found.relative_path)
-            stations = read_obs_xlsx(
-                io.BytesIO(raw),
-                gust_col_key=obs.gust_column or None,
+            slot_readings = [
+                self._read_obs_slot_cached(slot.relative_path) for slot in found.slots
+            ]
+            stations = aggregate_window(slot_readings)
+            window_text = (
+                f"{found.window_start_local.strftime('%H:%M')}-"
+                f"{found.window_end_local.strftime('%H:%M')}"
             )
+            file_uri = self.obs_ds.describe(found.slots[-1].relative_path)
+
             line = build_realtime_line(
                 stations=stations,
                 geo=self.geo,
@@ -554,18 +617,19 @@ class RadarPushWorker:
                 rain_threshold_mm=obs.rain_threshold_mm,
                 gust_threshold_level=obs.gust_threshold_level,
                 upstream_half_angle_deg=obs.upstream_half_angle_deg,
+                allow_outside=allow_outside,
             )
             if not line:
                 self._record_obs(
                     ok=False, reason="no_qualifying_station",
-                    file_uri=self.obs_ds.describe(found.relative_path),
+                    file_uri=file_uri, window=window_text, slots=len(found.slots),
                 )
                 return ""
             self._record_obs(
                 ok=True,
-                file_uri=self.obs_ds.describe(found.relative_path),
-                window=f"{found.window_start_local.strftime('%H:%M')}-"
-                       f"{found.window_end_local.strftime('%H:%M')}",
+                file_uri=file_uri,
+                window=window_text,
+                slots=len(found.slots),
                 line=line,
             )
             return line
@@ -590,11 +654,8 @@ class RadarPushWorker:
     def _build_fengche_line(self, observe_time: datetime) -> tuple[str, bool]:
         """生成「风掣预报」行，返回 (line, ready)。
 
-        ready=True：本时次风掣已定稿（line 非空为文案，line 为空表示放弃、整行省略）。
-        ready=False：文件未就绪且未超时，调用方应 return False、下一轮重试。
-
-        等待判定：距观测时刻已过 fc.wait_minutes 分钟仍未找到文件即超时放弃；
-        wait_minutes=0 表示不等待（找不到即放弃，行省略）。
+        ready=True 表示已定稿（line 为空即放弃、整行省略）；ready=False 表示文件
+        未就绪且未超过 fc.wait_minutes，调用方应下轮重试。wait_minutes=0 不等待。
         """
         if self.fengche_ds is None:
             return "", True
@@ -639,8 +700,7 @@ class RadarPushWorker:
 
             start_hour = target_start.hour
             end_hour = (start_hour + 1) % 24
-            # 传入 LLM：仅在固定明细前插入一句"降水概况"定性短语（不含数值），数值明细
-            # 由代码原样拼接。风掣行不交给 _maybe_polish 改写，避免固定明细被二次改动。
+            # LLM 仅生成首行定性概况；数值明细由代码拼接，且不交给 _maybe_polish 二次改写。
             line, rain_districts, gust_districts = build_rainfall_forecast_line(
                 tp_grid=tp_grid,
                 masks=fc_masks,
@@ -785,6 +845,12 @@ def health():
         "webhook_configured": bool(SETTINGS.wecom_webhook_url),
         "ftp_upload_enabled": SETTINGS.ftp.enabled,
         "ftp_remote_dir": SETTINGS.ftp.remote_dir if SETTINGS.ftp.enabled else None,
+        "archive_enabled": SETTINGS.archive.enabled,
+        "archive_output_dir": (
+            SETTINGS.archive.output_dir if SETTINGS.archive.enabled else None
+        ),
+        "card_enabled": SETTINGS.card.enabled,
+        "card_output_dir": SETTINGS.card.output_dir if SETTINGS.card.enabled else None,
         "fengche_enabled": SETTINGS.fengche.enabled,
         "fengche_source": SETTINGS.fengche.source_kind if SETTINGS.fengche.enabled else None,
         "fengche_location": (

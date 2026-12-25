@@ -1,0 +1,9 @@
+[Unit]
+Description=Heal Docker network rules if flushed by host firewall
+# 仅在 docker 存在时才有意义
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/docker-net-heal.sh

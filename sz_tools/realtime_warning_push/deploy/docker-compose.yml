@@ -1,0 +1,30 @@
+
+# ===============================================================
+
+services:
+  realtime-warning-push:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: realtime-warning-push:latest
+    container_name: realtime-warning-push
+    restart: unless-stopped
+    # host 网络模式：容器直接用宿主机网络栈，避免 docker iptables 转发规则被 firewalld 冲掉。
+    network_mode: host
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8772"]
+    env_file:
+      - .env
+    volumes:
+      - ../state:/app/state
+      # 地面站点10分钟实况本地目录（OBS10_SOURCE=local）：宿主机 → 容器同路径，只读。
+      - /bigdata/data/aws/processed:/bigdata/data/aws/processed:ro
+      # 风掣降水/阵风预报本地目录（FENGCHE_SOURCE=local）：宿主机 → 容器同路径，只读。
+      - /bigdata/fengche-suzhou:/bigdata/fengche-suzhou:ro
+      # 推送结果归档目录（可写）：每次推送的文案存一份 obswarn_YYYYMMDD_HHMM.txt，
+      # 供其它系统直接从宿主机目录读取。
+      - ${PRODUCT_ARCHIVE_HOST_DIR:-/root/opt/data/product/obs-warning-push}:/app/output/product
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8772/health').read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

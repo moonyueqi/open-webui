@@ -1,20 +1,17 @@
-"""解析地面站点实况 xlsx（PROCESSED_YYYYMMDDHHMM.xlsx）。
+"""解析地面站点实况 xlsx（PROCESSED_YYYYMMDDHHMM.xlsx，全省站点快照）并按小时窗口聚合。
 
-文件为某一时刻的全省（江苏-上海一带）站点观测快照，每行一个站。关键列：
-  · 站点ID / 纬度 / 经度 / 城市 / 站点名称 / 区县 / 时间
-  · 小时降水量(mm)        —— 过去 1 小时累计雨量，即「小时雨强」
-  · 最大瞬时风速(m/s)     —— 瞬时风（极大风）主用
-  · 最大风速(m/s)         —— 备用风字段
-
-缺测填充值为 999999（及以上），统一置 NaN 不参与统计。
-列名按「包含关键字」稳健匹配，避免不同批次表头细微差异导致 KeyError。
+表头固定、按精确列名取数（列名对不上说明不是这套产品，宁可报错不猜列）。
+雨量用「10分钟累积降水量(修正)」逐时次累加；「小时降水量」是整点归零的时内累计，不读。
+缺测填充值 999999 及以上统一置 NaN，且不按 0 处理（当 0 会把雨量算小）；
+聚合取各时次站点交集，某要素任一时次缺测即整体置 NaN、不参与极值筛选。
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Dict, List, Sequence
 
 import numpy as np
 import pandas as pd
@@ -25,45 +22,46 @@ log = logging.getLogger(__name__)
 # 缺测填充阈值：数值 >= 此值视为缺测（表内为 999999）。
 MISSING_THRESHOLD = 999990.0
 
+# 固定表头列名（PROCESSED_*.xlsx 产品规范）。缺列即视为数据源异常。
+COL_STATION_ID = "站点ID"
+COL_NAME = "站点名称"
+COL_CITY = "城市"
+COL_COUNTY = "区县"
+COL_LAT = "纬度"
+COL_LON = "经度"
+COL_RAIN_10MIN = "10分钟累积降水量(修正)"
+COL_GUST = "最大瞬时风速(m/s)"
+
+_REQUIRED_COLS = (
+    COL_STATION_ID, COL_NAME, COL_CITY, COL_COUNTY,
+    COL_LAT, COL_LON, COL_RAIN_10MIN, COL_GUST,
+)
+
 
 @dataclass(frozen=True)
 class ObsStation:
+    """按小时窗口聚合后的站点实况（供文案层使用）。"""
     station_id: str
     name: str
     city: str               # 城市（如「苏州市」「无锡市」「上海市」）
     county: str             # 区县（如「吴中区」「宜兴市」）
     lat: float
     lon: float
-    hour_rain_mm: float     # 小时雨强（过去1h累计），缺测为 NaN
-    gust_ms: float          # 瞬时风（极大风），缺测为 NaN
+    hour_rain_mm: float     # 窗口内各时次雨量之和；有时次缺测则为 NaN
+    gust_ms: float          # 窗口内极大风最大值；有时次缺测则为 NaN
 
 
-# 各字段的候选列名关键字（按优先级匹配第一个命中的列）。
-_COL_KEYS = {
-    "station_id": ["站点ID", "站号", "区站号"],
-    "name": ["站点名称", "站名"],
-    "city": ["城市", "市"],
-    "county": ["区县", "县", "区"],
-    "lat": ["纬度"],
-    "lon": ["经度"],
-    "hour_rain": ["小时降水量", "小时雨量"],
-    # 风：用「最大瞬时风速」（不使用最大阵风）；可由调用方通过 gust_col 覆盖
-    "gust": ["最大瞬时风速", "极大风速", "最大风速"],
-}
-
-
-def _find_col(df: pd.DataFrame, keys: List[str]) -> Optional[str]:
-    cols = [str(c) for c in df.columns]
-    for key in keys:
-        # 精确优先
-        for c in cols:
-            if c == key or c.startswith(key):
-                return c
-    for key in keys:
-        for c in cols:
-            if key in c:
-                return c
-    return None
+@dataclass(frozen=True)
+class ObsSlotReading:
+    """单个时次（10 分钟）的站点读数。"""
+    station_id: str
+    name: str
+    city: str
+    county: str
+    lat: float
+    lon: float
+    rain_10min_mm: float    # 该时次前十分钟雨量，缺测为 NaN
+    gust_ms: float          # 该时次极大风，缺测为 NaN
 
 
 def _num(series: pd.Series) -> np.ndarray:
@@ -76,62 +74,119 @@ def _num(series: pd.Series) -> np.ndarray:
     return arr
 
 
-def read_obs_xlsx(
-    path_or_bytes,
-    *,
-    gust_col_key: Optional[str] = None,
-) -> List[ObsStation]:
-    """读取实况 xlsx，返回站点列表（缺测字段为 NaN）。
+def read_obs_slot(path_or_bytes) -> List[ObsSlotReading]:
+    """读取单个时次的实况 xlsx，返回站点读数列表（缺测字段为 NaN）。
 
-    gust_col_key：可选，指定风用列的关键字（如「最大瞬时风速」），
-    覆盖默认优先级，对应配置项 OBS_GUST_COLUMN。
+    表头列名固定，缺任何必需列直接抛 ValueError（调用方据此整行省略并记日志）。
     """
     df = pd.read_excel(path_or_bytes)
     if df.empty:
         return []
 
-    col_id = _find_col(df, _COL_KEYS["station_id"])
-    col_name = _find_col(df, _COL_KEYS["name"])
-    col_city = _find_col(df, _COL_KEYS["city"])
-    col_county = _find_col(df, _COL_KEYS["county"])
-    col_lat = _find_col(df, _COL_KEYS["lat"])
-    col_lon = _find_col(df, _COL_KEYS["lon"])
-    col_rain = _find_col(df, _COL_KEYS["hour_rain"])
-    gust_keys = [gust_col_key] + _COL_KEYS["gust"] if gust_col_key else _COL_KEYS["gust"]
-    col_gust = _find_col(df, [k for k in gust_keys if k])
+    missing = [c for c in _REQUIRED_COLS if c not in df.columns]
+    if missing:
+        raise ValueError(f"实况表缺少必需列 {missing}，表头与固定产品规范不一致")
 
-    if col_lat is None or col_lon is None:
-        raise ValueError("实况表缺少经纬度列，无法定位站点")
+    lat = _num(df[COL_LAT])
+    lon = _num(df[COL_LON])
+    rain = _num(df[COL_RAIN_10MIN])
+    gust = _num(df[COL_GUST])
 
-    lat = _num(df[col_lat])
-    lon = _num(df[col_lon])
-    rain = _num(df[col_rain]) if col_rain else np.full(len(df), np.nan)
-    gust = _num(df[col_gust]) if col_gust else np.full(len(df), np.nan)
-
-    def _txt(col: Optional[str], i: int) -> str:
-        if col is None:
-            return ""
+    def _txt(col: str, i: int) -> str:
         v = df[col].iloc[i]
         return "" if pd.isna(v) else str(v).strip()
 
-    out: List[ObsStation] = []
+    out: List[ObsSlotReading] = []
     for i in range(len(df)):
         if not (np.isfinite(lat[i]) and np.isfinite(lon[i])):
             continue
         out.append(
-            ObsStation(
-                station_id=_txt(col_id, i),
-                name=_txt(col_name, i),
-                city=_txt(col_city, i),
-                county=_txt(col_county, i),
+            ObsSlotReading(
+                station_id=_txt(COL_STATION_ID, i),
+                name=_txt(COL_NAME, i),
+                city=_txt(COL_CITY, i),
+                county=_txt(COL_COUNTY, i),
                 lat=float(lat[i]),
                 lon=float(lon[i]),
-                hour_rain_mm=float(rain[i]),
+                rain_10min_mm=float(rain[i]),
                 gust_ms=float(gust[i]),
             )
         )
+    log.info("obs xlsx parsed: %d stations", len(out))
+    return out
+
+
+def _station_key(r: ObsSlotReading) -> str:
+    """站点唯一键：优先站点ID，缺失时退回站名+经纬度。"""
+    if r.station_id:
+        return r.station_id
+    return f"{r.name}@{r.lat:.4f},{r.lon:.4f}"
+
+
+def aggregate_window(
+    slot_readings: Sequence[Sequence[ObsSlotReading]],
+) -> List[ObsStation]:
+    """把窗口内各时次读数聚合成站点小时值：雨量累加、极大风取最大。
+
+    slot_readings 按时间从早到晚排列（站点元信息以最新时次为准）。
+    只保留全部时次都出现的站点；某要素任一时次缺测即为 NaN，不按 0 累加。
+    """
+    n_slots = len(slot_readings)
+    if n_slots == 0:
+        return []
+
+    acc: Dict[str, dict] = {}
+    for readings in slot_readings:
+        for r in readings:
+            key = _station_key(r)
+            entry = acc.get(key)
+            if entry is None:
+                entry = {"present": 0, "rain": 0.0, "rain_n": 0,
+                         "gust": -math.inf, "gust_n": 0}
+                acc[key] = entry
+            entry["meta"] = r
+            entry["present"] += 1
+            if math.isfinite(r.rain_10min_mm):
+                entry["rain"] += r.rain_10min_mm
+                entry["rain_n"] += 1
+            if math.isfinite(r.gust_ms):
+                entry["gust"] = max(entry["gust"], r.gust_ms)
+                entry["gust_n"] += 1
+
+    out: List[ObsStation] = []
+    dropped_absent = 0
+    rain_incomplete = 0
+    gust_incomplete = 0
+    for entry in acc.values():
+        if entry["present"] < n_slots:
+            dropped_absent += 1
+            continue
+        meta: ObsSlotReading = entry["meta"]
+        if entry["rain_n"] == n_slots:
+            hour_rain = float(entry["rain"])
+        else:
+            hour_rain = math.nan
+            rain_incomplete += 1
+        if entry["gust_n"] == n_slots:
+            gust = float(entry["gust"])
+        else:
+            gust = math.nan
+            gust_incomplete += 1
+        out.append(
+            ObsStation(
+                station_id=meta.station_id,
+                name=meta.name,
+                city=meta.city,
+                county=meta.county,
+                lat=meta.lat,
+                lon=meta.lon,
+                hour_rain_mm=hour_rain,
+                gust_ms=gust,
+            )
+        )
     log.info(
-        "obs xlsx parsed: %d stations (rain_col=%s, gust_col=%s)",
-        len(out), col_rain, col_gust,
+        "obs window aggregated: %d 站可用（%d 时次交集），"
+        "剔除时次缺席 %d 站，雨量有缺测 %d 站，风有缺测 %d 站",
+        len(out), n_slots, dropped_absent, rain_incomplete, gust_incomplete,
     )
     return out

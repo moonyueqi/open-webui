@@ -369,5 +369,7 @@ render_*.docx
 # ---------------------------------------------------------------------------
 /radar_push.zip
 /radar_push_bk.zip
+# 内含 deploy/.env（真实企业微信 webhook），绝不能入库
+/sz_tools/realtime_warning_push.zip
 uvicorn_stdout.log
 *.log

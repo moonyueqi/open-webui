@@ -1,15 +1,8 @@
 """基于风掣 AI 预报，按苏州各区县统计目标时段的小时雨强范围与最大阵风，生成「风掣预报」行。
 
-流程：
-1. 由观测时刻按「逐小时为界」(boundary_minute) 算出目标时段 [start, start+1h)。
-2. 回退查找能覆盖该时段的最近一份风掣 nc，取该 lead_hour 的 tp（降水）、gs（阵风）网格。
-3. 用 radar_push 现有的区县掩膜（GeoRegistry.build_for_grid）分别统计每个区县内的
-   tp 雨强范围与 gs 最大阵风等级——两者相互独立，阵风不再以「该区有降水」为前提。
-4. 降水按雨量从大到小排列、仅列有降水的区县；阵风按风级从大到小排列、仅列达到
-   上报门槛（gust_report_min_level）的区县。全市无降水/无强阵风则对应段省略。
-5. 拼成确定性的中文「风掣预报」文案：首行给一句定性概况（含雨与风，可选 LLM，只写
-   定性、不含数值）；随后「最大小时雨强…」一段按雨强归纳各区、「最大阵风…」一段按
-   风级归纳各区（相同数值的区县用顿号合并），数据源即真值、不经 LLM 改写。
+降水与阵风相互独立统计：降水段仅列有降水的区县（按雨量降序），阵风段仅列达到
+上报门槛的区县（按风级降序），对应段无数据则省略。
+首行可选由 LLM 生成一句定性概况（不含数值）；数值明细由代码原样拼接、不经 LLM 改写。
 """
 
 from __future__ import annotations
@@ -226,8 +219,7 @@ def build_rainfall_line_template(
 ) -> str:
     """生成确定性的「风掣预报」文案（数值明细为数据真值，不可改）。
 
-    首行为一句定性概况（含雨与风，可由 LLM 生成，不含数值）；随后把降水与阵风
-    分成两段各占一行：「最大小时雨强…」按雨强归纳、「最大阵风…」按风级归纳。
+    首行定性概况 + 「最大小时雨强…」「最大阵风…」两段各占一行。
     start_hour / end_hour 为目标时段的本地整点（如 9,10 表示 9-10 时）。
     """
     span = f"{start_hour}-{end_hour}时"
@@ -274,8 +266,7 @@ def build_overview_phrase(
 
     import requests
 
-    # 给模型的事实：各区县雨强（从大到小）与达到门槛的区县阵风（从大到小），
-    # 供其判断哪边强、整体量级与风力
+    # 给模型的事实：各区县雨强与达标阵风（均从大到小）
     rain_facts = "、".join(
         f"{d.name}雨强{int(round(d.lo_mm))}-{int(round(d.hi_mm))}mm"
         for d in rain_districts
@@ -356,8 +347,7 @@ def build_overview_phrase(
     if re.search(r"\d", text):
         log.warning("降水概况含数字，判为不合格、退回无概况：%s", text)
         return ""
-    # 有风没雨时兜底校验：允许「无明显降水/无降水」这类否定表述，但若出现表示确有降水的
-    # 措辞则判为不合格、退回无概况。先剥掉否定短语，再看是否仍残留降水字样。
+    # 有风没雨时：先剥掉「无(明显)降水/雨」否定短语，若仍残留降水字样则判不合格。
     if not rain_districts and gust_districts:
         residual = re.sub(r"无(明显)?(降水|雨)", "", text)
         if re.search(r"[雨降]|阵雨|雨势", residual):
@@ -381,9 +371,8 @@ def build_rainfall_forecast_line(
 ) -> Tuple[str, List[DistrictRain], List[DistrictGust]]:
     """统计 + 生成「风掣预报」文案的总入口。返回 (文案, 降水明细, 阵风明细)。
 
-    降水与阵风分别独立统计：降水段仅列有降水的区县、阵风段仅列达到门槛的区县，
-    二者相互不影响。传入 llm 时仅在首行插入一句定性概况（含雨与风）；两段数值明细
-    始终由代码原样拼接、不经 LLM 改写。阵风取自 tp_grid.gs（缺则阵风段省略）。
+    传入 llm 时仅在首行插入定性概况，数值明细始终由代码原样拼接。
+    阵风取自 tp_grid.gs（缺则阵风段省略）。
     """
     rain_districts = aggregate_district_rain(
         tp_grid.tp,

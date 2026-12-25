@@ -270,10 +270,7 @@ class FtpDataSource:
 
 
 def build_fengche_datasource(fengche_settings):
-    """根据风掣配置构造数据源。
-
-    FENGCHE_SOURCE=local（现行）用部署服务器本地目录；=ftp 用旧的独立 FTP 服务器。
-    """
+    """FENGCHE_SOURCE=local（现行）用本地目录；=ftp 用旧的独立 FTP 服务器。"""
     if getattr(fengche_settings, "source_kind", "local") == "local":
         return LocalDataSource(base_dir=fengche_settings.local_base_dir)
     return FtpDataSource(
@@ -288,11 +285,7 @@ def build_fengche_datasource(fengche_settings):
 
 
 def build_obs_datasource(settings):
-    """构造地面实况数据源。
-
-    OBS_SOURCE=local 用本地目录（开发/测试）；OBS_SOURCE=sftp 复用雷达 SFTP 凭据
-    （实况与雷达通常同机），实况路径模板里若含目录前缀即可指向实况目录。
-    """
+    """OBS_SOURCE=local 用本地目录；=sftp 复用雷达 SFTP 凭据（实况与雷达通常同机）。"""
     obs = settings.obs
     if obs.source_kind == "local":
         return LocalDataSource(base_dir=obs.local_base_dir)

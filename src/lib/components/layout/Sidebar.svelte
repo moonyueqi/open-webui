@@ -29,6 +29,7 @@
 		sidebarWidth,
 		activeChatIds
 	} from '$lib/stores';
+	import { productUnread } from '$lib/stores/products';
 	import { onMount, getContext, tick, onDestroy } from 'svelte';
 
 	const i18n = getContext('i18n');
@@ -832,6 +833,86 @@
 						</Tooltip>
 					</div>
 				{/if}
+
+				<div class="">
+					<Tooltip content={$i18n.t('Nowcast Alert')} placement="right">
+						<a
+							class=" cursor-pointer flex rounded-lg hover:bg-sidebar-hover dark:hover:bg-gray-850 transition group"
+							href="/products/nowcast"
+							on:click={async (e) => {
+								e.stopImmediatePropagation();
+								e.preventDefault();
+
+								goto('/products/nowcast');
+								itemClickHandler();
+							}}
+							aria-label={$i18n.t('Nowcast Alert')}
+							draggable="false"
+						>
+							<div class=" self-center flex items-center justify-center size-9 relative">
+								<svg
+									xmlns="http://www.w3.org/2000/svg"
+									fill="none"
+									viewBox="0 0 24 24"
+									stroke-width="1.5"
+									stroke="currentColor"
+									class="size-4.5"
+								>
+									<path
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z"
+									/>
+								</svg>
+								{#if $productUnread['nowcast']}
+									<span
+										class="absolute top-1 right-1 size-2 rounded-full bg-red-500 ring-2 ring-sidebar-50 dark:ring-gray-900"
+									></span>
+								{/if}
+							</div>
+						</a>
+					</Tooltip>
+				</div>
+
+				<div class="">
+					<Tooltip content={$i18n.t('Live Monitoring')} placement="right">
+						<a
+							class=" cursor-pointer flex rounded-lg hover:bg-sidebar-hover dark:hover:bg-gray-850 transition group"
+							href="/products/monitor"
+							on:click={async (e) => {
+								e.stopImmediatePropagation();
+								e.preventDefault();
+
+								goto('/products/monitor');
+								itemClickHandler();
+							}}
+							aria-label={$i18n.t('Live Monitoring')}
+							draggable="false"
+						>
+							<div class=" self-center flex items-center justify-center size-9 relative">
+								<svg
+									xmlns="http://www.w3.org/2000/svg"
+									fill="none"
+									viewBox="0 0 24 24"
+									stroke-width="1.5"
+									stroke="currentColor"
+									class="size-4.5"
+								>
+									<path
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										d="M9.348 14.652a3.75 3.75 0 0 1 0-5.304m5.304 0a3.75 3.75 0 0 1 0 5.304m-7.425 2.121a6.75 6.75 0 0 1 0-9.546m9.546 0a6.75 6.75 0 0 1 0 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.807 3.808 9.98 0 13.788M12 12h.008v.008H12V12Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z"
+									/>
+								</svg>
+								{#if $productUnread['monitor']}
+									<span
+										class="absolute top-1 right-1 size-2 rounded-full bg-red-500 ring-2 ring-sidebar-50 dark:ring-gray-900"
+									></span>
+								{/if}
+							</div>
+						</a>
+					</Tooltip>
+				</div>
 			</div>
 		</button>
 
@@ -1078,6 +1159,82 @@
 							</a>
 						</div>
 					{/if}
+
+					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+						<a
+							id="sidebar-nowcast-button"
+							class="grow flex items-center space-x-3 rounded-lg px-2.5 py-2 hover:bg-sidebar-hover dark:hover:bg-gray-900 transition"
+							href="/products/nowcast"
+							on:click={itemClickHandler}
+							draggable="false"
+							aria-label={$i18n.t('Nowcast Alert')}
+						>
+							<div class="self-center">
+								<svg
+									xmlns="http://www.w3.org/2000/svg"
+									fill="none"
+									viewBox="0 0 24 24"
+									stroke-width="2"
+									stroke="currentColor"
+									class="size-4.5"
+								>
+									<path
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z"
+									/>
+								</svg>
+							</div>
+
+							<div class="flex flex-1 self-center translate-y-[0.5px]">
+								<div class=" self-center text-sm font-primary">{$i18n.t('Nowcast Alert')}</div>
+							</div>
+
+							{#if $productUnread['nowcast']}
+								<div class="self-center shrink-0">
+									<span class="block size-2 rounded-full bg-red-500"></span>
+								</div>
+							{/if}
+						</a>
+					</div>
+
+					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+						<a
+							id="sidebar-monitor-button"
+							class="grow flex items-center space-x-3 rounded-lg px-2.5 py-2 hover:bg-sidebar-hover dark:hover:bg-gray-900 transition"
+							href="/products/monitor"
+							on:click={itemClickHandler}
+							draggable="false"
+							aria-label={$i18n.t('Live Monitoring')}
+						>
+							<div class="self-center">
+								<svg
+									xmlns="http://www.w3.org/2000/svg"
+									fill="none"
+									viewBox="0 0 24 24"
+									stroke-width="2"
+									stroke="currentColor"
+									class="size-4.5"
+								>
+									<path
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										d="M9.348 14.652a3.75 3.75 0 0 1 0-5.304m5.304 0a3.75 3.75 0 0 1 0 5.304m-7.425 2.121a6.75 6.75 0 0 1 0-9.546m9.546 0a6.75 6.75 0 0 1 0 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.807 3.808 9.98 0 13.788M12 12h.008v.008H12V12Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z"
+									/>
+								</svg>
+							</div>
+
+							<div class="flex flex-1 self-center translate-y-[0.5px]">
+								<div class=" self-center text-sm font-primary">{$i18n.t('Live Monitoring')}</div>
+							</div>
+
+							{#if $productUnread['monitor']}
+								<div class="self-center shrink-0">
+									<span class="block size-2 rounded-full bg-red-500"></span>
+								</div>
+							{/if}
+						</a>
+					</div>
 				</div>
 
 				<div class="mx-3 my-1.5 border-t border-gray-200/80 dark:border-gray-800/80 shadow-[0_1px_2px_0_rgba(0,0,0,0.05)] dark:shadow-[0_1px_2px_0_rgba(0,0,0,0.2)]"></div>

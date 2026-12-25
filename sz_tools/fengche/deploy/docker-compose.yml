@@ -2,8 +2,8 @@
 # 风掣相关服务的独立 compose stack（不影响已经在跑的 OpenWebUI）。
 #
 # 部署方法（在 fengche/deploy/ 目录内执行）：
-#   1. cp .env.example .env
-#      然后填好 FTP 账号
+#   1. cp .env.example .env（默认 DATA_SOURCE=local，读服务器本地
+#      /bigdata/fengche-suzhou/，与雷达推送用的是同一份风掣数据，无需 FTP 账号）
 #   2. docker compose --env-file .env up -d --build
 #
 # 构建上下文：`..`（即 fengche/ 目录），这样两个 Dockerfile 直接用
@@ -25,6 +25,10 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    volumes:
+      # 风掣本地数据目录（DATA_SOURCE=local 时使用）：宿主机 → 容器同路径，只读。
+      # 与 radar_push 的 FENGCHE_LOCAL_BASE_DIR 是同一份数据。
+      - /bigdata/fengche-suzhou:/bigdata/fengche-suzhou:ro
     ports:
       - "8765:8765"
     healthcheck:
@@ -42,6 +46,8 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    volumes:
+      - /bigdata/fengche-suzhou:/bigdata/fengche-suzhou:ro
     ports:
       - "8766:8766"
     healthcheck:

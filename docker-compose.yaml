@@ -1,58 +1,44 @@
 services:
   leadsee-webui:
-    # === 内网部署说明 ===
-    # 构建机（有外网，Windows/Linux 均可）：
-    #   docker compose build
-    #   docker save leadsee-webui:local -o leadsee-webui.tar
-    #   # （可选，仅 Linux 构建机）压缩可省 50%+ 体积：
-    #   #   docker save leadsee-webui:local | zstd -19 > leadsee-webui.tar.zst
-    # 部署机（纯内网，Ubuntu）：
-    #   docker load -i leadsee-webui.tar
-    #   # 若收到 .tar.zst：zstd -d leadsee-webui.tar.zst -c | docker load
-    #   docker compose up -d
-    # 注意：内网部署机不要执行 `docker compose build`（拉不到国内镜像源）
+    # 内网部署：构建机上 docker compose build && docker save leadsee-webui:sz-20260815 -o leadsee-webui-sz-20260815.tar
+    # 部署机上 docker load -i leadsee-webui-sz-20260815.tar && docker compose up -d
+    # 部署机拉不到镜像源，不要在上面执行 build
     build:
       context: .
       dockerfile: Dockerfile
       args:
         USE_CUDA: "false"
         USE_OLLAMA: "false"
-        # 全部走外部 API（OpenAI 等），不需要把本地 RAG/Whisper/tiktoken 模型烘焙进镜像
-        # 可省下 ~300MB 镜像体积，并避免构建期访问 huggingface.co / openaipublic.blob.core.windows.net / raw.githubusercontent.com
+        # 全部走外部 API，不把本地 RAG/Whisper/tiktoken 模型烘焙进镜像
         USE_SLIM: "true"
-    image: leadsee-webui:${WEBUI_DOCKER_TAG:-local}
+    image: leadsee-webui:${WEBUI_DOCKER_TAG:-sz-20260815}
     container_name: leadsee-webui
     volumes:
       - leadsee-webui:/app/backend/data
-      # === 业务数据挂载 ===
-      # 业务数据根目录（generate_forecast_from_folder 等工具使用）。
-      # 宿主机上的数据根（默认 /data）会挂到容器内的 /pic_data。
-      # 宿主机上典型结构示例：
-      #   /data/ecmwf/2026053112/h500w/*.png    （容器里看到的是 /pic_data/ecmwf/...）
-      #   /data/grapes/2026053112/r24/*.png
-      # 工具读取路径以容器内为准（/pic_data/...），Valves 默认值由 WEATHER_DATA_ROOT 控制。
+      # 宿主机数据根挂到 /pic_data，下面 WEATHER_DATA_ROOT 与之对应
       - ${WEATHER_DATA_HOST_DIR:-/data}:/pic_data:ro
+      # 以下三项由 radar_push / realtime_warning_push 写入，须与它们的 compose 挂同一宿主机目录
+      - ${AI_FORECASTER_HOST_DIR:-/root/opt/data/pic/radar-push}:/app/backend/data/ai_forecaster_demo:ro
+      - ${NOWCAST_PRODUCT_HOST_DIR:-/root/opt/data/product/radar-push}:/app/backend/data/product/radar-push:ro
+      - ${MONITOR_PRODUCT_HOST_DIR:-/root/opt/data/product/obs-warning-push}:/app/backend/data/product/obs-warning-push:ro
+      # 容器内路径必须与宿主机路径一致，工具 Valves 默认值即这些绝对路径
+      - ${FENGCHE_XC_PICTURE_HOST_DIR:-/bigdata/FengchedrawXC/picture}:/bigdata/FengchedrawXC/picture:ro
+      - ${FENGCHE_WJ_PICTURE_HOST_DIR:-/bigdata/FengchedrawWJ/picture}:/bigdata/FengchedrawWJ/picture:ro
+      - ${OBS10_HOST_DIR:-/bigdata/data/aws/processed}:/bigdata/data/aws/processed:ro
+      # 红头模板 rain_report_template.docx 和区县边界 suzhou_districts.geojson，
+      # 源文件在 sz_tools/tools_python/templates/，拷到宿主机该目录即可，换模板不用重新 build
+      - ${DOC_TEMPLATE_HOST_DIR:-/root/opt/data/templates}:/app/backend/data/templates:ro
+      # 同上，路径须一致；EC 出图按 年/年月日 两层目录写入，如 /bigdata/EC/2026/20260729/*.png
+      - ${EC_PICTURE_HOST_DIR:-/bigdata/EC}:/bigdata/EC:ro
     ports:
       - ${OPEN_WEBUI_PORT:-3000}:8080
-    # === 从 .env 加载完整业务配置 ===
-    # 部署时把 .env.intranet.example 复制为 .env 并填写真实值
-    # env_file 中的变量优先级低于下面 environment 段（compose 规则）
+    # 部署时把 .env.intranet.example 复制为 .env 填真实值；env_file 优先级低于下面的 environment
     env_file:
       - .env
-    # === 不可被 .env 覆盖的固定配置 ===
-    # 这些是基础设施级开关，不应该让 .env 误改
     environment:
       - UVICORN_WORKERS=1
-      # === 容器时区（定时任务/日历提醒必需）===
-      # automation_worker_loop 和 calendar_alert_worker_loop 都依赖 zoneinfo
-      # 计算"墙钟时间"，容器默认 UTC 会让 "每天 9 点" 在北京时间下午 5 点才触发。
-      # 镜像层已经设置过 TZ=Asia/Shanghai，这里再显式声明便于运维按需覆盖。
+      # automation_worker_loop / calendar_alert_worker_loop 按墙钟时间触发，容器默认 UTC 会差 8 小时
       - TZ=Asia/Shanghai
-      # 启动 .webui_secret_key 文件的兜底逻辑由 start.sh 处理；
-      # 强烈建议在 .env 里显式设置 WEBUI_SECRET_KEY（openssl rand -hex 32）
-      #
-      # 业务数据根目录（容器内路径，工具代码读取）。
-      # 与上面 volumes 段的挂载点一致；正常运维不需要改 .env 里的这一项。
       - WEATHER_DATA_ROOT=${WEATHER_DATA_ROOT:-/pic_data}
     extra_hosts:
       - host.docker.internal:host-gateway

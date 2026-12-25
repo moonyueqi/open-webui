@@ -105,10 +105,9 @@ def _fill_poly(ax, geom, **kw):
 
 
 def _draw_move_arrow(ax, move_arrow, move_direction: str, extent) -> None:
-    """在实况图上画"未来1h移向"箭头：方向取主威胁团质心首末位移（与文案同源）。
+    """画"未来1h移向"箭头：方向取主威胁团质心首末位移（与文案同源）。
 
-    箭头锚定在起点（实况主威胁团质心），长度归一化到约 25% 画幅，
-    避免外推位移过小时箭头看不见、且不随帧数产生忽长忽短。
+    箭头锚定在起点，长度归一化到约 25% 画幅，避免位移过小时箭头看不见。
     """
     if not move_arrow or move_direction in ("", "少动"):
         return

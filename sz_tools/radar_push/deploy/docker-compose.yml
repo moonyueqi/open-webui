@@ -30,6 +30,13 @@ services:
       - /bigdata/fengche-suzhou:/bigdata/fengche-suzhou:ro
       # 地面站点实况本地目录（OBS_SOURCE=local）：宿主机 → 容器同路径，只读。
       - /bigdata/data/aws/processed:/bigdata/data/aws/processed:ro
+      # "短临提醒"卡片图输出目录（可写）。与 open-webui 主 compose 共用同一宿主机目录
+      # （open-webui 侧只读挂载到 /app/backend/data/ai_forecaster_demo，见根目录
+      # docker-compose.yaml 的 AI_FORECASTER_HOST_DIR），二者需配置成同一路径。
+      - ${AI_FORECASTER_HOST_DIR:-/root/opt/data/pic/radar-push}:/app/output/ai_forecaster_demo
+      # 推送结果归档目录（可写）：每次推送的文案 TXT + 雷达图 PNG 各存一份，
+      # 命名 radar_YYYYMMDD_HHMM.txt / .png，供其它系统直接从宿主机目录读取。
+      - ${PRODUCT_ARCHIVE_HOST_DIR:-/root/opt/data/product/radar-push}:/app/output/product
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8770/health').read()"]
       interval: 30s

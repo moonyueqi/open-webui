@@ -89,9 +89,12 @@ class FengcheSettings:
 
 @dataclass(frozen=True)
 class ObsSettings:
-    """地面站点实况数据源配置（小时雨强 + 阵风的 xlsx 快照）。
+    """地面站点实况数据源配置（逐十分钟站点快照 xlsx）。
 
-    实况文件为某一时刻的全省站点快照，文件名时间戳为 UTC，「小时降水量」为过去 1 小时累计雨量。
+    实况文件为某一时刻的全省站点快照，文件名时间戳为 UTC。表里的「小时降水量」是整点归零的
+    时内累计（:10 的文件只有十分钟），故滚动小时雨量由窗口内 6 个时次的
+    「10分钟累积降水量(修正)」累加而来，极大风取同窗口最大值。
+    窗口时段与雷达观测时刻严格对齐，时次不齐即整行省略，不做时间回退。
     """
     enabled: bool
     # 数据源类型：local（开发/测试本地目录）或 sftp（生产，与雷达同机）
@@ -99,13 +102,10 @@ class ObsSettings:
     local_base_dir: str
     # 路径模板，占位符 {Y} {Ym} {ymd} {HH} {MM} {ymdHM}（基于 UTC 时刻渲染）
     path_template: str
-    # 窗口结束对齐：True=向下对齐到 :00/:30（半点边界），False=整点
+    # 已弃用：窗口统一按 step_minutes 逐十分钟对齐，保留仅为配置兼容
     half_hour_boundary: bool
-    # 实况逐文件时间间隔（分钟）与回退查找上限（分钟）
+    # 实况逐文件时间间隔（分钟）；一个小时窗口需 60/step_minutes 个时次全部就绪
     step_minutes: int
-    max_lookback_minutes: int
-    # 风用列关键字（覆盖默认优先级），空则用 obs_reader 默认（最大瞬时风速优先）
-    gust_column: str
     # 触发「实况提醒」行的门槛
     rain_threshold_mm: float
     gust_threshold_level: int
@@ -258,15 +258,13 @@ def load_settings() -> Settings:
         enabled=_bool("OBS_ENABLED", False),
         # 实况数据在部署服务器本地（非 FTP），默认 local。
         source_kind=(_env("OBS_SOURCE", "local") or "local").lower(),
-        # 生产根目录形如 /bigdata/data/aws/processed，目录按 UTC 年/月/日 分层。
+        # 生产根目录 /bigdata/data/aws/processed（需与 compose 挂载一致），按 UTC 年/月/日 分层。
         local_base_dir=_env("OBS_LOCAL_BASE_DIR", str(BASE_DIR / "data_samples" / "processed"))
         or str(BASE_DIR / "data_samples" / "processed"),
         path_template=_env("OBS_PATH_TEMPLATE", "{Y}/{m}/{d}/PROCESSED_{ymdHM}.xlsx")
         or "{Y}/{m}/{d}/PROCESSED_{ymdHM}.xlsx",
         half_hour_boundary=_bool("OBS_HALF_HOUR_BOUNDARY", False),
         step_minutes=_int("OBS_STEP_MINUTES", 10),
-        max_lookback_minutes=_int("OBS_MAX_LOOKBACK_MINUTES", 60),
-        gust_column=_env("OBS_GUST_COLUMN", "") or "",
         rain_threshold_mm=_float("OBS_RAIN_THRESHOLD_MM", 20.0),
         gust_threshold_level=_int("OBS_GUST_THRESHOLD_LEVEL", 7),
         upstream_half_angle_deg=_float("OBS_UPSTREAM_HALF_ANGLE_DEG", 90.0),

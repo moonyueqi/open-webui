@@ -86,15 +86,16 @@ def read_forecast(
             v for v in ds.variables
             if v not in ds.dimensions and v not in ("lat", "lon", "step", "time")
         ]
+        variables_not_found: List[str] = []
         if variables:
             requested = [v for v in variables if v in ds.variables]
+            variables_not_found = [v for v in variables if v not in ds.variables]
         else:
             # 优先按已知顺序，未知的追加在后面
             ordered = [v for v in DATA_VARS if v in all_data_vars]
             extras = [v for v in all_data_vars if v not in ordered]
             requested = ordered + extras
 
-        # 一次性把 (steps,) 切片读出来
         series: Dict[str, list] = {}
         for v in requested:
             arr = np.asarray(ds.variables[v][0, :, i, j])
@@ -134,6 +135,7 @@ def read_forecast(
             },
             "available_variables": all_data_vars,
             "returned_variables": requested,
+            "variables_not_found": variables_not_found,
             "forecast": forecast,
             "coverage": coverage,
             "step_interpretation": "lead hours after issue time (e.g. step=1 means issue+1h)",

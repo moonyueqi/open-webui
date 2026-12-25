@@ -58,11 +58,7 @@ class SftpSettings:
 
 @dataclass(frozen=True)
 class FengcheSettings:
-    """风掣 AI 降水预报数据源配置。
-
-    风掣按整点逐小时起报，文件覆盖未来 1~24 小时逐时多要素（含 tp 逐小时降水）；
-    数据源 local（本地目录）或 ftp（独立 FTP 服务器）。
-    """
+    """风掣 AI 降水预报数据源配置（整点逐小时起报，覆盖未来 1~24 小时）。"""
     enabled: bool
     # 数据源类型：local（部署服务器本地目录）或 ftp（独立 FTP 服务器）
     source_kind: str
@@ -89,9 +85,9 @@ class FengcheSettings:
 
 @dataclass(frozen=True)
 class ObsSettings:
-    """地面站点实况数据源配置（小时雨强 + 阵风的 xlsx 快照）。
+    """地面站点实况数据源配置（逐十分钟站点快照 xlsx，文件名时间戳为 UTC）。
 
-    实况文件为某一时刻的全省站点快照，文件名时间戳为 UTC，「小时降水量」为过去 1 小时累计雨量。
+    滚动小时雨量由窗口内 6 个时次的「10分钟累积降水量(修正)」累加，极大风取同窗口最大值。
     """
     enabled: bool
     # 数据源类型：local（开发/测试本地目录）或 sftp（生产，与雷达同机）
@@ -99,12 +95,13 @@ class ObsSettings:
     local_base_dir: str
     # 路径模板，占位符 {Y} {Ym} {ymd} {HH} {MM} {ymdHM}（基于 UTC 时刻渲染）
     path_template: str
-    # 窗口结束对齐：True=向下对齐到 :00/:30（半点边界），False=整点
+    # 已弃用：窗口统一按 step_minutes 逐十分钟对齐，保留仅为配置兼容
     half_hour_boundary: bool
-    # 实况逐文件时间间隔（分钟）与回退查找上限（分钟）
+    # 实况逐文件时间间隔（分钟）
     step_minutes: int
+    # 已弃用：窗口严格由雷达观测时刻推出、不做回退查找，保留仅为配置兼容
     max_lookback_minutes: int
-    # 风用列关键字（覆盖默认优先级），空则用 obs_reader 默认（最大瞬时风速优先）
+    # 已弃用：obs_reader 的表头列名已固定，不再支持运行时覆盖，保留仅为配置兼容
     gust_column: str
     # 触发「实况提醒」行的门槛
     rain_threshold_mm: float
@@ -126,6 +123,25 @@ class FtpSettings:
     timeout: int
     encoding: str            # 控制连接编码，中文路径/文件名建议 utf-8
     tls: bool                # 是否使用 FTPS（显式 TLS）
+
+
+@dataclass(frozen=True)
+class CardSettings:
+    """"短临提醒"卡片图生成配置。
+
+    output_dir 经共享卷挂给 open-webui 容器，ai_forecaster_alert_tool 按 MMDDHHMM.png 扫描展示。
+    """
+    enabled: bool
+    output_dir: str          # 卡片图输出目录（容器内路径）
+    max_keep: int             # 目录内最多保留的卡片图数量，超出按最旧优先清理
+
+
+@dataclass(frozen=True)
+class ArchiveSettings:
+    """推送结果本地归档配置（与 FTP 上传独立；目录经 compose 挂到宿主机供其它服务取用）。"""
+    enabled: bool
+    output_dir: str          # 归档目录（容器内路径）
+    max_keep: int            # 每种后缀最多保留的文件数，超出按最旧优先清理；<=0 不清理
 
 
 @dataclass(frozen=True)
@@ -174,8 +190,10 @@ class Settings:
     state_dir: str
 
     ftp: FtpSettings
+    archive: ArchiveSettings
     fengche: FengcheSettings
     obs: ObsSettings
+    card: CardSettings
 
     thresholds: Thresholds
     llm: LLMSettings = field(default_factory=LLMSettings)
@@ -229,6 +247,13 @@ def load_settings() -> Settings:
         tls=_bool("FTP_TLS", False),
     )
 
+    archive = ArchiveSettings(
+        enabled=_bool("ARCHIVE_ENABLED", True),
+        output_dir=_env("ARCHIVE_OUTPUT_DIR", "/app/output/product")
+        or "/app/output/product",
+        max_keep=_int("ARCHIVE_MAX_KEEP", 1000),
+    )
+
     fengche = FengcheSettings(
         enabled=_bool("FENGCHE_ENABLED", False),
         # 现行默认改为本地目录读取；设 FENGCHE_SOURCE=ftp 可切回旧的 FTP 服务器。
@@ -254,7 +279,7 @@ def load_settings() -> Settings:
         enabled=_bool("OBS_ENABLED", False),
         # 实况数据在部署服务器本地（非 FTP），默认 local。
         source_kind=(_env("OBS_SOURCE", "local") or "local").lower(),
-        # 生产根目录形如 /bigdata/data/aws/processed，目录按 UTC 年/月/日 分层。
+        # 生产根目录 /bigdata/data/aws/processed（需与 compose 挂载一致），按 UTC 年/月/日 分层。
         local_base_dir=_env("OBS_LOCAL_BASE_DIR", str(BASE_DIR / "data_samples" / "processed"))
         or str(BASE_DIR / "data_samples" / "processed"),
         path_template=_env("OBS_PATH_TEMPLATE", "{Y}/{m}/{d}/PROCESSED_{ymdHM}.xlsx")
@@ -266,6 +291,13 @@ def load_settings() -> Settings:
         rain_threshold_mm=_float("OBS_RAIN_THRESHOLD_MM", 20.0),
         gust_threshold_level=_int("OBS_GUST_THRESHOLD_LEVEL", 7),
         upstream_half_angle_deg=_float("OBS_UPSTREAM_HALF_ANGLE_DEG", 90.0),
+    )
+
+    card = CardSettings(
+        enabled=_bool("CARD_ENABLED", True),
+        output_dir=_env("CARD_OUTPUT_DIR", "/app/output/ai_forecaster_demo")
+        or "/app/output/ai_forecaster_demo",
+        max_keep=_int("CARD_MAX_KEEP", 300),
     )
 
     llm = LLMSettings(
@@ -292,8 +324,10 @@ def load_settings() -> Settings:
         wecom_webhook_url=_env("WECOM_WEBHOOK_URL", "") or "",
         state_dir=_env("STATE_DIR", str(BASE_DIR / "state")) or str(BASE_DIR / "state"),
         ftp=ftp,
+        archive=archive,
         fengche=fengche,
         obs=obs,
+        card=card,
         thresholds=thresholds,
         llm=llm,
     )

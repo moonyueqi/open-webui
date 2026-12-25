@@ -1,15 +1,9 @@
 """由站点实况 + 回波移动方向，生成「实况提醒」行（风雨实况）。
 
-规则（与需求一致）：
-1. 仅当候选范围内存在站点「小时雨强 >= rain_mm 阈值」或「阵风 >= 风级阈值」时，才输出本行；
-   否则返回空串（模板层据此整行不渲染）。
-2. 空间口径：
-   · 先看苏州市域内：若市内有达标站点 → 直接在市内站点取最大小时雨强 / 最大瞬时风，
-     无需方向判别；市内定位写「区县+站名」（不带「苏州市」）。
-   · 市内无达标、市外缓冲区（upstream_cities）有达标 → 按回波移动方向只取「上游侧」站点
-     （来向一侧），排除下游侧。例：回波向东移，只取西侧无锡等上游站，排除东侧上海。
-     市外定位写「城市+区县+站名」。
-3. 最大小时雨强站与最大瞬时风站可不同，文案分别独立取最大。
+仅当候选站点中有「小时雨强 >= 阈值」或「阵风 >= 风级阈值」时输出，否则返回空串。
+候选 = 市内站点 + 市外缓冲区的上游侧站点（按回波来向取半张角内，排除下游侧）；
+allow_outside=False（对我市无明显影响）时只看市内。雨强与阵风分别独立取最大。
+定位文案：市内写「区县+站名」，市外写「城市+区县+站名」。
 """
 
 from __future__ import annotations
@@ -56,6 +50,7 @@ class ObsExtreme:
     """某要素（雨强/阵风）的极值站点。"""
     value: float
     station: ObsStation
+    in_city: bool
 
 
 def _bearing_from_city(centroid: Tuple[float, float], st: ObsStation) -> float:
@@ -126,12 +121,12 @@ def _pick_max(
     value_fn,
 ) -> Optional[ObsExtreme]:
     best: Optional[ObsExtreme] = None
-    for st, _in_city in stations:
+    for st, in_city in stations:
         v = value_fn(st)
         if v is None or not math.isfinite(v):
             continue
         if best is None or v > best.value:
-            best = ObsExtreme(value=v, station=st)
+            best = ObsExtreme(value=v, station=st, in_city=in_city)
     return best
 
 
@@ -146,11 +141,13 @@ def build_realtime_line(
     rain_threshold_mm: float = 20.0,
     gust_threshold_level: int = 7,
     upstream_half_angle_deg: float = 90.0,
+    allow_outside: bool = True,
 ) -> str:
     """生成「实况提醒」行；无达标实况返回空串。
 
     echo_centroid：回波主威胁团质心 (lat, lon)，用于 direction=少动/未知时确定上游侧
     （回波盘踞在市的哪一侧就取哪一侧的市外站点）。
+    allow_outside：外推判定回波会影响本市时才允许把市外上游站点纳入候选。
     """
     centroid = geo.city_centroid
     from_bearing = _resolve_from_bearing(centroid, direction, echo_centroid)
@@ -177,25 +174,24 @@ def build_realtime_line(
                 return True
         return False
 
-    # 优先市内；市内不达标再看市外上游侧。
-    if _qualifies(in_city_stations):
-        candidates = in_city_stations
-        scope = "city"
-    else:
-        upstream = [
+    # 市内站点 + 市外上游侧站点合并；下游侧一律排除。
+    upstream = (
+        [
             (st, False)
             for (st, _) in outside_stations
             if _on_upstream_side(centroid, st, from_bearing, upstream_half_angle_deg)
         ]
-        if _qualifies(upstream):
-            candidates = upstream
-            scope = "upstream"
-        else:
-            log.info(
-                "实况提醒：候选范围无达标站点（雨>=%.0fmm 或 风>=%d级），本行不输出",
-                rain_threshold_mm, gust_threshold_level,
-            )
-            return ""
+        if allow_outside
+        else []
+    )
+    candidates = in_city_stations + upstream
+
+    if not _qualifies(candidates):
+        log.info(
+            "实况提醒：候选范围无达标站点（雨>=%.0fmm 或 风>=%d级，市内%d站+上游%d站），本行不输出",
+            rain_threshold_mm, gust_threshold_level, len(in_city_stations), len(upstream),
+        )
+        return ""
 
     rain_max = _pick_max(candidates, lambda s: s.hour_rain_mm)
     gust_max = _pick_max(candidates, lambda s: s.gust_ms)
@@ -204,16 +200,19 @@ def build_realtime_line(
     segments: List[str] = []
 
     if rain_max is not None and math.isfinite(rain_max.value):
-        loc = _location_text(rain_max.station, in_city=(scope == "city"))
+        loc = _location_text(rain_max.station, in_city=rain_max.in_city)
         segments.append(f"最大小时雨强{rain_max.value:.1f}毫米（{loc}）")
 
     if gust_max is not None and math.isfinite(gust_max.value):
         lvl = wind_to_level(gust_max.value)
-        loc = _location_text(gust_max.station, in_city=(scope == "city"))
+        loc = _location_text(gust_max.station, in_city=gust_max.in_city)
         segments.append(f"极大风{gust_max.value:.1f}米/秒（{lvl}级，{loc}）")
 
     if not segments:
         return ""
 
-    log.info("实况提醒（scope=%s, dir=%s）：%s", scope, direction, "，".join(segments))
+    log.info(
+        "实况提醒（市内%d站+上游%d站, dir=%s）：%s",
+        len(in_city_stations), len(upstream), direction, "，".join(segments),
+    )
     return f"▶ 实况提醒：{span}{'，'.join(segments)}。"

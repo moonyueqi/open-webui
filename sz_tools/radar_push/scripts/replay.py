@@ -1,41 +1,14 @@
-"""历史数据回放：在服务器上用历史 nc 按时间顺序"逐帧"重跑完整推送逻辑（真发）。
+"""历史数据回放：按时间顺序逐帧重跑完整推送决策链，结果落盘、不发企业微信。
 
-为什么需要它
-------------
-生产 worker 每轮只扫"今天/昨天目录里时间戳最大的 Z"（find_latest_z），且推送决策
-里的节流/里程碑/过期都基于墙钟时间。直接拿历史数据跑会有两个问题：
-  1. 只能看到最新一帧，看不到一次过程是"何时、因为什么"触发推送；
-  2. 脚本秒级跑完所有帧 → 墙钟几乎不变 → 第一帧推后，后续帧被节流误杀、过期重置
-     永不触发，回放结果失真，且可能瞬间向群里灌一堆消息。
+要点：
+  · 复用 RadarPushWorker 与生产数据源，逐帧注入"当前最新 Z 文件"；
+  · 每帧把 main 模块的 time.time() 冻结到帧观测时刻，使节流/里程碑/过期
+    按历史真实间隔推进（否则秒级跑完所有帧会被节流误杀、回放失真）；
+  · notifier 替换为落盘版：命中推送时写 文案.txt + 雷达图.png 到输出目录。
 
-本脚本的做法
-------------
-完全复用 RadarPushWorker 的真实决策链与数据源（默认就是生产 SFTP），只做注入：
-  · 自己用 ds.list_dir 枚举数据目录里"指定起始时间之后"的所有 Z 时次并排序，逐帧
-    把"当前最新文件"喂给 worker；
-  · 每帧把 main 模块里的 time.time() 冻结到该帧观测时刻 → 节流/里程碑/过期严格按
-    历史真实间隔推进（避免把本该跨 12 分钟的多次推送在一秒内全产出）；
-  · 不发企业微信：把 worker.notifier 替换为"落盘版"——每当决策命中要推送时，把
-    该时次的【文案 .txt + 雷达图 .png】写到本地输出目录（文件名带观测时刻）；
-  · 缺失数据沿用生产行为：Et/TreRef 缺失则跳过该帧待"落盘"；实况(obs)缺失时该
-    「实况提醒」行整行省略，其余文案照常输出，不阻塞推送。
-
-用法（在服务器 radar_push/ 目录，沿用部署用的 .env / 环境变量）
---------------------------------------------------------------
-    # 从 2026-06-26 08:30(北京时) 开始回放到最新，结果存到 ./replay_out：
-    python scripts/replay.py --from "2026-06-26 08:30"
-
-    # 指定起止（北京时）+ 自定义输出目录：
-    python scripts/replay.py --from "2026-06-26 08:30" --to "2026-06-26 10:00" --out /app/state/replay
-
-    # 同时在终端打印每次推送的完整文案：
-    python scripts/replay.py --from "2026-06-26 08:30" --show-text
-
-时间参数说明
-------------
---from / --to 接受「北京时」(Asia/Shanghai)，格式 "YYYY-MM-DD HH:MM" 或
-"YYYY-MM-DD HH:MM:SS"，也可直接给 14 位 UTC 时间戳（如 20260626003000）。
-内部统一换算为 UTC 时间戳与文件名比较。
+用法（沿用部署 .env）：
+    python scripts/replay.py --from "2026-06-26 08:30" [--to ...] [--out DIR] [--show-text]
+--from/--to 接受北京时 "YYYY-MM-DD HH:MM[:SS]" 或 14 位 UTC 时间戳，内部统一转 UTC 比较。
 """
 
 from __future__ import annotations
@@ -54,12 +27,9 @@ _FNAME_RE = re.compile(r"^Mosaic(\d{14})_(Z|Cr|Et|TreRef)\.nc$")
 
 
 class FileNotifier:
-    """落盘版 notifier：把推送内容写到本地目录，替代企业微信真发。
+    """落盘版 notifier：接口与 WecomNotifier 一致，直接替换 worker.notifier。
 
-    与 WecomNotifier 接口一致（enabled / send_alert），故可直接替换
-    worker.notifier，无需改动业务逻辑。每次 send_alert 命中即写一份
-    {prefix}.txt（文案）与 {prefix}.png（雷达图，若有）；返回 True 让
-    去重状态正常推进（与真发成功等价）。
+    send_alert 写 {prefix}.txt / {prefix}.png，返回 True 使去重状态正常推进。
     """
 
     enabled = True
@@ -158,9 +128,8 @@ def main() -> int:
     # 回放只落盘、不发企业微信，也不上传 FTP。
     os.environ["WECOM_WEBHOOK_URL"] = ""
     os.environ["FTP_UPLOAD_ENABLED"] = "false"
-    # 风掣等待置 0：回放时 time.time 被冻结到帧观测时刻，若仍按"距观测 N 分钟"等待，
-    #   未就绪的帧会 return False 被无限重试而卡死。回放下风掣文件要么有要么永久没有，
-    #   故不等待——找不到即按"超时放弃"处理（风掣行省略），与生产语义一致且不卡。
+    # 风掣等待置 0：time.time 被冻结后按分钟等待会无限重试卡死；
+    # 回放下文件要么有要么永久没有，找不到即按超时放弃（风掣行省略）。
     os.environ["FENGCHE_WAIT_MINUTES"] = "0"
 
     from app import main as main_mod

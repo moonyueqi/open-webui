@@ -15,7 +15,7 @@ from . import __version__
 from .config import build_datasource, load_settings
 from .datasource import DataSource
 from .forecast_finder import find_latest_forecast
-from .nc_reader import read_forecast
+from .nc_reader import DATA_VARS, read_forecast
 from .summary import build_summary
 from .var_meta import (
     convert_value,
@@ -95,7 +95,11 @@ class ForecastRequest(BaseModel):
     )
     variables: Optional[List[str]] = Field(
         None,
-        description="可选要素筛选；省略则返回 t2m/q2m/u10m/v10m/ws/gs/cr/tp 全部 8 个要素。",
+        description=(
+            "可选要素筛选，取值需精确匹配：t2m/q2m/u10m/v10m/ws/gs/cr/tp。"
+            "省略则返回全部 8 个要素。如果传入的名字一个都不认识会返回 error=unknown_variables；"
+            "部分认识、部分不认识时，响应里的 variables_not_found 字段会列出未识别的名字。"
+        ),
     )
     hours: Optional[int] = Field(
         None,
@@ -117,8 +121,9 @@ class ForecastRequest(BaseModel):
         None,
         ge=1,
         description=(
-            "可选；与 target_time_iso 二选一。表示「未来第几小时」（≥1）。"
-            "≥25 时直接返回超出预报时效错误。"
+            "可选；与 target_time_iso 二选一。表示「未来第几小时」（≥1，相对当前请求时刻，"
+            "而不是相对起报时刻；若起报数据有延迟，工具会自动换算）。"
+            "换算后 ≥25 时直接返回超出预报时效错误。"
         ),
     )
     request_time_iso: Optional[str] = Field(
@@ -163,26 +168,26 @@ def _missing_coords_response(req: ForecastRequest) -> Dict[str, Any]:
     }
 
 
-# 风掣时效上限（小时）
 FORECAST_HORIZON_HOURS = 24
+DATA_VARS_LABEL_HINT = ", ".join(DATA_VARS)
 
 
 def _resolve_target_lead_hour(
     req: ForecastRequest,
     issue_time: datetime,
     tz_name: str,
+    steps_back: int = 0,
 ) -> Optional[int]:
-    """根据请求里的 target_time_iso / target_lead_hours 计算 lead hour（≥1 的整数）。
+    """把 target_time_iso / target_lead_hours 换算成相对 issue_time 的 lead hour。
 
-    返回值：
-      - None：用户没指定 target，按默认逐小时返回处理；
-      - int：1~∞ 的 lead hour（caller 自行检查是否 > FORECAST_HORIZON_HOURS）。
-      - 0 / 负数：caller 自行处理（已是过去时刻）。
+    返回 None 表示未指定 target；返回值可能 <=0 或 > FORECAST_HORIZON_HOURS，交由
+    调用方判定是否超出时效。
 
-    注意：本函数不抛 HTTPException，超时效的判定交给上层统一组装结构化响应。
+    `target_lead_hours` 语义是「相对当前请求时刻」，而 forecast 的 lead_hour 是「相对
+    issue_time」；命中 fallback（steps_back > 0）时两者会差 steps_back 小时，需要换算。
     """
     if req.target_lead_hours is not None:
-        return int(req.target_lead_hours)
+        return int(req.target_lead_hours) + steps_back
 
     if req.target_time_iso:
         try:
@@ -196,7 +201,7 @@ def _resolve_target_lead_hour(
             t = t.replace(tzinfo=ZoneInfo(tz_name))
         else:
             t = t.astimezone(ZoneInfo(tz_name))
-        # 风掣按整点起报、整点 lead；把分钟数四舍五入到整点
+        # 风掣按整点起报，四舍五入到整点小时
         delta_seconds = (t - issue_time).total_seconds()
         lead = int(round(delta_seconds / 3600))
         return lead
@@ -308,13 +313,15 @@ def _do_forecast(req: ForecastRequest) -> Dict[str, Any]:
         )
 
     try:
+        # 故意不传 req.hours：target_lead 的查找要在完整 24 小时序列里做，
+        # 截断放到后面单独处理，避免 hours 截断在前导致目标行查不到。
         parsed = read_forecast(
             nc_bytes,
             lat=req.lat,
             lon=req.lon,
             variables=req.variables,
             tz=SETTINGS.timezone,
-            max_hours=req.hours,
+            max_hours=None,
         )
     except Exception as e:
         log.exception(".nc parse failed: %s", e)
@@ -329,7 +336,6 @@ def _do_forecast(req: ForecastRequest) -> Dict[str, Any]:
 
     source_uri = DATASOURCE.describe(found.relative_path)
 
-    # 越界：模型友好的结构化错误
     if parsed.get("out_of_coverage"):
         coverage = parsed["coverage"]
         return {
@@ -354,13 +360,33 @@ def _do_forecast(req: ForecastRequest) -> Dict[str, Any]:
         }
 
     returned_vars: List[str] = parsed["returned_variables"]
-    forecast: List[Dict[str, Any]] = parsed["forecast"]
+    variables_not_found: List[str] = parsed.get("variables_not_found", [])
+    full_forecast: List[Dict[str, Any]] = parsed["forecast"]
 
-    _apply_unit_conversions(returned_vars, forecast)
+    # variables 全部无法识别（如拼错要素名）时返回结构化错误，而不是静默丢弃
+    if req.variables and not returned_vars:
+        return {
+            "error": "unknown_variables",
+            "hint": (
+                f"请求的要素 {variables_not_found} 均未在本次预报数据中找到，"
+                f"可用要素为：{DATA_VARS_LABEL_HINT}。"
+            ),
+            "requested_variables": req.variables,
+            "available_variables": parsed["available_variables"],
+            "query": {
+                "lat": req.lat,
+                "lon": req.lon,
+                "location_name": req.location_name,
+            },
+        }
 
-    # 解析「目标时刻」（用户问到具体某个时间的天气）；超出 24 小时直接返回结构化错误
+    _apply_unit_conversions(returned_vars, full_forecast)
+
+    # 目标行必须在完整的 full_forecast 里查找，不能用后面按 hours 截断过的列表
     issue_time_dt = datetime.fromisoformat(parsed["issue_time"])
-    target_lead = _resolve_target_lead_hour(req, issue_time_dt, SETTINGS.timezone)
+    target_lead = _resolve_target_lead_hour(
+        req, issue_time_dt, SETTINGS.timezone, steps_back=found.steps_back
+    )
     target_row: Optional[Dict[str, Any]] = None
     if target_lead is not None:
         if target_lead <= 0 or target_lead > FORECAST_HORIZON_HOURS:
@@ -372,11 +398,15 @@ def _do_forecast(req: ForecastRequest) -> Dict[str, Any]:
                 source_uri=source_uri,
                 fallback_steps_back=found.steps_back,
             )
-        # 在 forecast 里找到 lead_hour == target_lead 的行
-        for row in forecast:
+        for row in full_forecast:
             if int(row.get("lead_hour", -1)) == target_lead:
                 target_row = row
                 break
+
+    # 展示用列表按 hours 截断，不影响已经取到的 target_row
+    forecast: List[Dict[str, Any]] = full_forecast
+    if req.hours is not None and req.hours > 0:
+        forecast = full_forecast[: req.hours]
 
     summary = build_summary(
         location_name=req.location_name,
@@ -409,6 +439,7 @@ def _do_forecast(req: ForecastRequest) -> Dict[str, Any]:
         "coverage": parsed["coverage"],
         "available_variables": parsed["available_variables"],
         "returned_variables": returned_vars,
+        "variables_not_found": variables_not_found,
         "labels": labels_for(returned_vars),
         "unit_conversions": conversions_applied(returned_vars),
         "unknown_variables": unknown_variables(returned_vars),

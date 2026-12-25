@@ -6,6 +6,7 @@ import io
 import logging
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
@@ -39,8 +40,8 @@ from .geo import GeoRegistry
 from .llm_polish import polish_text
 from .nc_reader import read_et, read_treref, read_z
 from .notifier import WecomNotifier
-from .obs_finder import find_obs_for_observe_time
-from .obs_reader import read_obs_xlsx
+from .obs_finder import find_obs_window
+from .obs_reader import ObsSlotReading, aggregate_window, read_obs_slot
 from .obs_realtime import build_realtime_line
 from .plotter import render_radar_png
 from .radar_finder import find_latest_z, has_et, has_treref
@@ -76,6 +77,9 @@ _runtime: Dict[str, object] = {
     "last_obs": None,          # 最近一次实况提醒结果摘要
 }
 
+# 实况时次解析缓存条数：相邻两次推送的小时窗口重叠 5/6，缓存可省掉重复的 xlsx 解析。
+_OBS_CACHE_MAX = 24
+
 
 class RadarPushWorker:
     def __init__(self):
@@ -108,6 +112,7 @@ class RadarPushWorker:
         self.tz = ZoneInfo(self.settings.timezone)
         self._last_ts: Optional[str] = None
         self._stop = threading.Event()
+        self._obs_cache: "OrderedDict[str, List[ObsSlotReading]]" = OrderedDict()
 
     def run_forever(self):
         log.info("RadarPushWorker started (interval=%ds, source=%s)",
@@ -464,9 +469,10 @@ class RadarPushWorker:
             convective_cr = strongest.robust_dbz
             convective_et = city_et_max
 
-        # 实况提醒行：按观测时刻取地面站点实况（市内/上游侧最大小时雨强 + 阵风）
+        # 实况提醒行：按观测时刻取地面站点实况（市内 + 上游侧的最大小时雨强 / 极大风）
         realtime_line = self._build_realtime_line(
             observe_time, direction, current_centroid,
+            allow_outside=will_enter_final,
         )
 
         template_text = build_alert_text(
@@ -562,38 +568,58 @@ class RadarPushWorker:
 
         return True
 
+    def _read_obs_slot_cached(self, relative_path: str) -> List[ObsSlotReading]:
+        """解析一个实况时次文件，按相对路径缓存（同一时刻的快照内容固定）。"""
+        cached = self._obs_cache.get(relative_path)
+        if cached is not None:
+            self._obs_cache.move_to_end(relative_path)
+            return cached
+        raw = self.obs_ds.open_binary(relative_path)
+        readings = read_obs_slot(io.BytesIO(raw))
+        self._obs_cache[relative_path] = readings
+        while len(self._obs_cache) > _OBS_CACHE_MAX:
+            self._obs_cache.popitem(last=False)
+        return readings
+
     def _build_realtime_line(
         self,
         observe_time: datetime,
         direction: str,
         echo_centroid: Optional[tuple] = None,
+        allow_outside: bool = True,
     ) -> str:
-        """生成「实况提醒」行。未启用/找不到文件/无达标实况/异常 → 返回空串。
+        """生成「实况提醒」行。未启用/时次不齐/无达标实况/异常 → 返回空串。
 
-        实况文件名时间为 UTC、记录过去 1 小时累计雨量；窗口由观测时刻对齐推出。
-        echo_centroid 为回波主威胁团质心 (lat, lon)，direction=少动时按回波位置定上游侧。
+        表里的「小时降水量」是整点归零的时内累计，不能当滚动小时雨量用；这里改取窗口内
+        6 个时次的「10 分钟累积降水量(修正)」累加，极大风取同窗口最大值。窗口时段与雷达
+        观测时刻严格对齐，时次不齐即整行省略、不挪窗口。
+        echo_centroid 为回波主威胁团质心 (lat, lon)，direction=少动时按回波位置定上游侧；
+        allow_outside=False（对我市无明显影响）时只看市内站点。
         """
         if self.obs_ds is None:
             return ""
         obs = self.settings.obs
         try:
-            found = find_obs_for_observe_time(
+            found = find_obs_window(
                 self.obs_ds,
                 observe_time=observe_time,
                 path_template=obs.path_template,
-                half_hour_boundary=obs.half_hour_boundary,
                 obs_step_minutes=obs.step_minutes,
-                max_lookback_minutes=obs.max_lookback_minutes,
             )
             if found is None:
-                self._record_obs(ok=False, reason="no_obs_file")
+                self._record_obs(ok=False, reason="incomplete_obs_window")
                 return ""
 
-            raw = self.obs_ds.open_binary(found.relative_path)
-            stations = read_obs_xlsx(
-                io.BytesIO(raw),
-                gust_col_key=obs.gust_column or None,
+            slot_readings = [
+                self._read_obs_slot_cached(slot.relative_path) for slot in found.slots
+            ]
+            stations = aggregate_window(slot_readings)
+            window_text = (
+                f"{found.window_start_local.strftime('%H:%M')}-"
+                f"{found.window_end_local.strftime('%H:%M')}"
             )
+            file_uri = self.obs_ds.describe(found.slots[-1].relative_path)
+
             line = build_realtime_line(
                 stations=stations,
                 geo=self.geo,
@@ -604,18 +630,19 @@ class RadarPushWorker:
                 rain_threshold_mm=obs.rain_threshold_mm,
                 gust_threshold_level=obs.gust_threshold_level,
                 upstream_half_angle_deg=obs.upstream_half_angle_deg,
+                allow_outside=allow_outside,
             )
             if not line:
                 self._record_obs(
                     ok=False, reason="no_qualifying_station",
-                    file_uri=self.obs_ds.describe(found.relative_path),
+                    file_uri=file_uri, window=window_text, slots=len(found.slots),
                 )
                 return ""
             self._record_obs(
                 ok=True,
-                file_uri=self.obs_ds.describe(found.relative_path),
-                window=f"{found.window_start_local.strftime('%H:%M')}-"
-                       f"{found.window_end_local.strftime('%H:%M')}",
+                file_uri=file_uri,
+                window=window_text,
+                slots=len(found.slots),
                 line=line,
             )
             return line

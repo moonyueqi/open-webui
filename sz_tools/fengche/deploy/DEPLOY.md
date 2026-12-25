@@ -19,7 +19,9 @@ Docker stack 部署到已经在跑 OpenWebUI 的 Linux 服务器上，**不影�
 - Docker Compose v2（`docker compose version` 能输出版本号；老的 `docker-compose` 命令不支持下面的命令格式）
 - 服务器**能联网**访问 docker hub / pip 清华源（Dockerfile 已经把 apt 与 pip 都换成清华源；如果连清华源也不通，请改用公司内部镜像或离线方案，见 §9）
 - 防火墙开放 **8765 / 8766** 两个端口（OpenWebUI 容器要通过宿主机回调访问）
-- 风掣 FTP 服务器可达，并已拿到 FTP 账号密码
+- 服务器本地已有 `/bigdata/fengche-suzhou/` 目录且有风掣 `.nc` 数据落盘（与 radar_push/雷达推送
+  用的是同一份数据、同一个目录，通常这台服务器上如果雷达推送已经在跑就已经具备）。
+  如果这个目录还没有数据，需要改回 FTP 模式，见 §3。
 
 ---
 
@@ -53,14 +55,26 @@ ls
 
 ---
 
-## 3. 配置 FTP 账号
+## 3. 配置数据源
 
 ```bash
 cp .env.fengche.example .env.fengche
 vi .env.fengche
 ```
 
-主要要填的就是这几行：
+默认已经配好，**通常不用改**：
+
+```env
+DATA_SOURCE=local
+LOCAL_BASE_DIR=/bigdata/fengche-suzhou
+PATH_TEMPLATE={Y}/{Ym}/{ymd}/{ymd}T{HH}.nc
+```
+
+这是读服务器本地目录，跟雷达推送（radar_push）用的是同一份风掣数据，不需要额外配 FTP 账号；
+`docker-compose.fengche.yml` 已经把这个目录以只读方式挂进两个容器。
+
+如果这台服务器上没有 `/bigdata/fengche-suzhou/`（比如没跑雷达推送、数据没人同步过来），
+就把 `.env.fengche` 里的数据源改回旧的独立 FTP（文件里已经写好、注释掉了，取消注释即可）：
 
 ```env
 DATA_SOURCE=ftp
@@ -258,10 +272,11 @@ docker image rm fengche-forecast:latest fengche-warning:latest
 | build 时 apt 下载卡死 | Dockerfile 已配清华镜像，但服务器仍连不上时，把 Dockerfile 里 `mirrors.tuna.tsinghua.edu.cn` 换成 `mirrors.aliyun.com` 或公司内部镜像。 |
 | build 时 pip 卡死 | 同上，`https://pypi.tuna.tsinghua.edu.cn/simple` 换成 `https://mirrors.aliyun.com/pypi/simple/`。 |
 | `/health` 返回正常但 OWUI 添加 Tool Server 时超时 | 1) 防火墙没开 8765/8766，参考 §5；2) URL 用了 `localhost`——必须用宿主机内网 IP 或 `172.17.0.1`；3) 容器隔离严重时，让两个新服务进入 OWUI 的 docker network，参考末尾「进阶」。 |
-| 容器起来后日志一直报 `FTP RETR failed` 之类 | `.env.fengche` 里 FTP 账号密码或 BASE_DIR 不对；改完执行 `docker compose -f docker-compose.fengche.yml --env-file .env.fengche restart`。 |
+| `/health` 返回 `data_source: local` 但一直 404 找不到预报 | 检查宿主机 `/bigdata/fengche-suzhou/` 下是否真的有按 `年/年月/年月日/年月日THH.nc` 分层的最新文件（`ls /bigdata/fengche-suzhou/$(date +%Y)/...`）；确认 radar_push 那边的风掣数据同步流程是否正常。容器里可以 `docker exec fengche-forecast ls /bigdata/fengche-suzhou` 确认挂载生效。 |
+| 容器起来后日志一直报 `FTP RETR failed` 之类 | 说明当前是 `DATA_SOURCE=ftp` 模式：`.env.fengche` 里 FTP 账号密码或 BASE_DIR 不对；改完执行 `docker compose -f docker-compose.fengche.yml --env-file .env.fengche restart`。 |
 | 阈值要调 / 报得太多太少 | 改 `.env.fengche` 里 `GS_YELLOW_MS` / `GS_ORANGE_MS` / `GS_RED_MS` 或 `RAIN_*` 阈值，然后 `restart`，无需重 build。（当前判定按"区内任意格点达标即触发"，不再有覆盖率门槛可调。）|
 | 想直接看一次输出长什么样 | 浏览器打开 `http://<宿主IP>:8766/docs`（Swagger UI），点 `/fengche_warning` → Try it out → Execute。 |
-| SELinux 报 `permission denied`（很少见） | 我们这套 compose 没挂载宿主机目录，理论上不触发。如果你额外 volume 挂载了路径，给挂载源打 `:Z` 标签，或临时 `setenforce 0` 验证。 |
+| SELinux 报 `permission denied`（很少见） | 这套 compose 会只读挂载宿主机的 `/bigdata/fengche-suzhou`，启用 SELinux 的发行版（如 RHEL/CentOS）可能需要给该目录打 `:z`/`:Z` 标签，或在 `docker-compose.fengche.yml` 里把挂载改成 `/bigdata/fengche-suzhou:/bigdata/fengche-suzhou:ro,Z`；也可临时 `setenforce 0` 验证是否是这个原因。 |
 
 ---
 
