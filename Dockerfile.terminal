@@ -1,0 +1,51 @@
+# =====================================================================
+# leadsee-terminal：在 Open Terminal 官方完整镜像上补齐文档类技能的依赖
+# ---------------------------------------------------------------------
+# 官方镜像已带 Python、Node.js、LibreOffice、pandoc、poppler 以及 pypdf、
+# openpyxl、pandas、python-docx、python-pptx 等。官方的 docx / pptx / xlsx /
+# pdf 技能另外还需要下面这些，镜像里没有：
+#   - npm：docx、pptxgenjs（技能要求模型写 Node.js 脚本来生成 Word / PPT）
+#   - pip：pdfplumber、reportlab、pdf2image、pytesseract、markitdown
+#   - apt：qpdf、tesseract-ocr（含简体中文识别）
+#
+# 官方镜像支持用 OPEN_TERMINAL_NPM_PACKAGES / OPEN_TERMINAL_PIP_PACKAGES 在
+# 容器启动时联网安装，内网做不到，所以在构建机上直接装进镜像。
+#
+# 构建机（有外网）：
+#   docker compose -f docker-compose.yaml -f docker-compose.terminal.yaml build open-terminal
+#   docker save leadsee-terminal:local -o leadsee-terminal.tar
+# 部署机（内网）：
+#   docker load -i leadsee-terminal.tar
+# =====================================================================
+
+ARG OPEN_TERMINAL_IMAGE=ghcr.io/open-webui/open-terminal:latest
+FROM ${OPEN_TERMINAL_IMAGE}
+
+ARG APT_PACKAGES="qpdf tesseract-ocr tesseract-ocr-chi-sim"
+ARG PIP_PACKAGES="pdfplumber reportlab pdf2image pytesseract markitdown"
+ARG NPM_PACKAGES="docx pptxgenjs"
+
+# 与主镜像（Dockerfile）使用同一组国内源
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+
+USER root
+
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" \
+        /etc/apt/sources.list.d/debian.sources 2>/dev/null || true && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ${APT_PACKAGES} && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir --index-url ${PIP_INDEX_URL} ${PIP_PACKAGES}
+
+# 全局安装的 npm 包默认不能被脚本直接 require()。多用户模式下容器级的
+# NODE_PATH 也传不到用户的命令里，所以改用 Node 的传统全局目录
+# <prefix>/lib/node：把它指向全局 node_modules，任何用户、任何目录下的脚本
+# 都能直接 require('docx')。
+RUN npm install --global --registry=${NPM_REGISTRY} ${NPM_PACKAGES} && \
+    npm cache clean --force && \
+    ln -sfn "$(npm root -g)" "$(dirname "$(npm root -g)")/node"
+
+USER user

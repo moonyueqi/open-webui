@@ -848,35 +848,41 @@
 			],
 			content: collaboration ? undefined : content,
 			autofocus: messageInput ? true : false,
-			onTransaction: () => {
+			onTransaction: ({ transaction }) => {
 				// force re-render so `editor.isActive` works as expected
 				editor = editor;
 				if (!editor) return;
 
-				htmlValue = editor.getHTML();
-				jsonValue = editor.getJSON();
+				// Serializing the whole document to HTML, JSON and Markdown is
+				// costly on long input, and a cursor move or selection change
+				// leaves the document as it was. Compare against the final
+				// document so changes from appended transactions still count.
+				if (jsonValue === '' || transaction.before !== editor.state.doc) {
+					htmlValue = editor.getHTML();
+					jsonValue = editor.getJSON();
 
-				if (richText) {
-					mdValue = turndownService
-						.turndown(
-							htmlValue
-								.replace(/<p><\/p>/g, '<br/>')
-								.replace(/ {2,}/g, (m) => m.replace(/ /g, '\u00a0'))
-						)
-						.replace(/\u00a0/g, ' ');
-				} else {
-					mdValue = turndownService
-						.turndown(
-							htmlValue
-								// Replace empty paragraphs with line breaks
-								.replace(/<p><\/p>/g, '<br/>')
-								// Replace multiple spaces with non-breaking spaces
-								.replace(/ {2,}/g, (m) => m.replace(/ /g, '\u00a0'))
-								// Replace tabs with non-breaking spaces (preserve indentation)
-								.replace(/\t/g, '\u00a0\u00a0\u00a0\u00a0') // 1 tab = 4 spaces
-						)
-						// Convert non-breaking spaces back to regular spaces for markdown
-						.replace(/\u00a0/g, ' ');
+					if (richText) {
+						mdValue = turndownService
+							.turndown(
+								htmlValue
+									.replace(/<p><\/p>/g, '<br/>')
+									.replace(/ {2,}/g, (m) => m.replace(/ /g, '\u00a0'))
+							)
+							.replace(/\u00a0/g, ' ');
+					} else {
+						mdValue = turndownService
+							.turndown(
+								htmlValue
+									// Replace empty paragraphs with line breaks
+									.replace(/<p><\/p>/g, '<br/>')
+									// Replace multiple spaces with non-breaking spaces
+									.replace(/ {2,}/g, (m) => m.replace(/ /g, '\u00a0'))
+									// Replace tabs with non-breaking spaces (preserve indentation)
+									.replace(/\t/g, '\u00a0\u00a0\u00a0\u00a0') // 1 tab = 4 spaces
+							)
+							// Convert non-breaking spaces back to regular spaces for markdown
+							.replace(/\u00a0/g, ' ');
+					}
 				}
 
 				onChange({

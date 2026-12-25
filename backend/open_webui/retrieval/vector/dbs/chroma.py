@@ -1,6 +1,7 @@
 import chromadb
 import logging
 from chromadb import Settings
+from chromadb.errors import NotFoundError
 from chromadb.utils.batch_utils import create_batches
 
 from typing import Optional
@@ -60,9 +61,14 @@ class ChromaClient(VectorDBBase):
             )
 
     def has_collection(self, collection_name: str) -> bool:
-        # Check if the collection exists based on the collection name.
-        collection_names = self.client.list_collections()
-        return collection_name in collection_names
+        # Ask for this one collection. Listing them all grows slower with
+        # every knowledge base and file, and chromadb 1.x lists Collection
+        # objects, which a name never compares equal to.
+        try:
+            self.client.get_collection(name=collection_name, embedding_function=None)
+            return True
+        except NotFoundError:
+            return False
 
     def delete_collection(self, collection_name: str):
         # Delete the collection based on the collection name.

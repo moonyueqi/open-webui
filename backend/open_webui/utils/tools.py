@@ -90,6 +90,8 @@ from open_webui.tools.builtin import (
     view_file,
     view_knowledge_file,
     view_skill,
+    read_skill_file,
+    grep_skill_files,
     list_chat_files,
     query_chat_files,
     grep_chat_files,
@@ -660,6 +662,11 @@ def get_builtin_tools(
     if extra_params.get("__skill_ids__"):
         builtin_functions.append(view_skill)
 
+    # Skills that are packages (SKILL.md plus scripts, references, ...): let the
+    # model read and search their supporting files.
+    if extra_params.get("__skill_file_ids__"):
+        builtin_functions.extend([read_skill_file, grep_skill_files])
+
     if getattr(request.state, "internal", False) is True:
         from open_webui.utils.subagents import MUTATING_MEMORY_TOOLS
 
@@ -1091,42 +1098,27 @@ async def get_terminal_servers(request: Request):
     return terminal_servers
 
 
-async def get_terminal_tools(
+def get_terminal_connection(
     request: Request,
     terminal_id: str,
     user: UserModel,
     extra_params: dict,
-) -> dict[str, dict]:
-    """Resolve tools for a terminal server identified by terminal_id.
+) -> Optional[Tuple[dict, dict, dict]]:
+    """The terminal connection a user may use, with the headers and cookies to
+    call it as that user: ``(connection, headers, cookies)``.
 
-    - Finds the connection in TERMINAL_SERVER_CONNECTIONS
-    - Checks access_grants
-    - Loads specs from cache
-    - Builds callables that route through the terminal proxy
+    None when there is no such connection or the user has no access to it.
     """
     connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
     connection = next((c for c in connections if c.get("id") == terminal_id), None)
     if connection is None:
         log.warning(f"Terminal server not found: {terminal_id}")
-        return {}
+        return None
 
     user_group_ids = {group.id for group in Groups.get_groups_by_member_id(user.id)}
     if not has_connection_access(user, connection, user_group_ids):
         log.warning(f"Access denied to terminal {terminal_id} for user {user.id}")
-        return {}
-
-    # Find the cached spec data for this terminal
-    terminal_servers = await get_terminal_servers(request)
-    server_data = next(
-        (s for s in terminal_servers if s.get("id") == terminal_id), None
-    )
-    if server_data is None:
-        log.warning(f"Terminal server spec not found for {terminal_id}")
-        return {}
-
-    specs = server_data.get("specs", [])
-    if not specs:
-        return {}
+        return None
 
     # Build auth headers
     auth_type = connection.get("auth_type", "bearer")
@@ -1144,6 +1136,40 @@ async def get_terminal_tools(
         if oauth_token:
             headers["Authorization"] = f"Bearer {oauth_token.get('access_token', '')}"
     # auth_type == "none": no Authorization header
+
+    return connection, headers, cookies
+
+
+async def get_terminal_tools(
+    request: Request,
+    terminal_id: str,
+    user: UserModel,
+    extra_params: dict,
+) -> dict[str, dict]:
+    """Resolve tools for a terminal server identified by terminal_id.
+
+    - Finds the connection in TERMINAL_SERVER_CONNECTIONS
+    - Checks access_grants
+    - Loads specs from cache
+    - Builds callables that route through the terminal proxy
+    """
+    resolved = get_terminal_connection(request, terminal_id, user, extra_params)
+    if resolved is None:
+        return {}
+    connection, headers, cookies = resolved
+
+    # Find the cached spec data for this terminal
+    terminal_servers = await get_terminal_servers(request)
+    server_data = next(
+        (s for s in terminal_servers if s.get("id") == terminal_id), None
+    )
+    if server_data is None:
+        log.warning(f"Terminal server spec not found for {terminal_id}")
+        return {}
+
+    specs = server_data.get("specs", [])
+    if not specs:
+        return {}
 
     terminal_cwd = await get_terminal_cwd(connection.get("url", ""), headers, cookies)
 

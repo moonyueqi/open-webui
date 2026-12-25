@@ -998,6 +998,7 @@ async def get_admin_config(request: Request, user=Depends(get_admin_user)):
         "ENABLE_COMMUNITY_SHARING": request.app.state.config.ENABLE_COMMUNITY_SHARING,
         "ENABLE_CHAT_OPEN_SHARING": request.app.state.config.ENABLE_CHAT_OPEN_SHARING,
         "ENABLE_CHAT_FILES_TOOLS": request.app.state.config.ENABLE_CHAT_FILES_TOOLS,
+        "ENABLE_SKILL_LAZY_LOADING": request.app.state.config.ENABLE_SKILL_LAZY_LOADING,
         "ENABLE_MESSAGE_RATING": request.app.state.config.ENABLE_MESSAGE_RATING,
         "ENABLE_FOLDERS": request.app.state.config.ENABLE_FOLDERS,
         "FOLDER_MAX_FILE_COUNT": request.app.state.config.FOLDER_MAX_FILE_COUNT,
@@ -1027,6 +1028,7 @@ class AdminConfig(BaseModel):
     ENABLE_COMMUNITY_SHARING: bool
     ENABLE_CHAT_OPEN_SHARING: bool = False
     ENABLE_CHAT_FILES_TOOLS: bool = False
+    ENABLE_SKILL_LAZY_LOADING: bool = False
     ENABLE_MESSAGE_RATING: bool
     ENABLE_FOLDERS: bool
     FOLDER_MAX_FILE_COUNT: Optional[int | str] = None
@@ -1087,6 +1089,12 @@ async def update_admin_config(
     request.app.state.config.ENABLE_CHAT_FILES_TOOLS = (
         form_data.ENABLE_CHAT_FILES_TOOLS
     )
+    # Only when the client sent it, so a caller that predates the switch
+    # does not turn it off by leaving it out.
+    if "ENABLE_SKILL_LAZY_LOADING" in form_data.model_fields_set:
+        request.app.state.config.ENABLE_SKILL_LAZY_LOADING = (
+            form_data.ENABLE_SKILL_LAZY_LOADING
+        )
     request.app.state.config.ENABLE_MESSAGE_RATING = form_data.ENABLE_MESSAGE_RATING
 
     request.app.state.config.ENABLE_USER_WEBHOOKS = form_data.ENABLE_USER_WEBHOOKS
@@ -1115,6 +1123,7 @@ async def update_admin_config(
         "ENABLE_COMMUNITY_SHARING": request.app.state.config.ENABLE_COMMUNITY_SHARING,
         "ENABLE_CHAT_OPEN_SHARING": request.app.state.config.ENABLE_CHAT_OPEN_SHARING,
         "ENABLE_CHAT_FILES_TOOLS": request.app.state.config.ENABLE_CHAT_FILES_TOOLS,
+        "ENABLE_SKILL_LAZY_LOADING": request.app.state.config.ENABLE_SKILL_LAZY_LOADING,
         "ENABLE_MESSAGE_RATING": request.app.state.config.ENABLE_MESSAGE_RATING,
         "ENABLE_FOLDERS": request.app.state.config.ENABLE_FOLDERS,
         "FOLDER_MAX_FILE_COUNT": request.app.state.config.FOLDER_MAX_FILE_COUNT,

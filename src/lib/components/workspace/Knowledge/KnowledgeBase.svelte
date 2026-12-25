@@ -54,6 +54,7 @@
 	import SyncConfirmDialog from '../../common/ConfirmDialog.svelte';
 	import ConfirmDialog from '../../common/ConfirmDialog.svelte';
 	import Drawer from '$lib/components/common/Drawer.svelte';
+	import FileItemModal from '$lib/components/common/FileItemModal.svelte';
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
 	import LockClosed from '$lib/components/icons/LockClosed.svelte';
@@ -105,6 +106,8 @@
 	let selectedFileId = null;
 	let selectedFile = null;
 	let selectedFileContent = '';
+	let loadingFileContent = false;
+	let showFilePreviewModal = false;
 
 	let inputFiles = null;
 
@@ -219,13 +222,54 @@
 	};
 
 	const fileSelectHandler = async (file) => {
-		try {
-			selectedFile = file;
-			selectedFileContent = selectedFile?.data?.content || '';
-		} catch (e) {
+		selectedFile = file;
+		selectedFileContent = '';
+		loadingFileContent = true;
+
+		// The file list carries no extracted text, so it is fetched per file.
+		const res = await getFileById(localStorage.token, file.id).catch(() => null);
+
+		// Another file was opened, or the drawer closed, while this one loaded
+		if (selectedFile?.id !== file.id) return;
+
+		if (res) {
+			selectedFileContent = res?.data?.content || '';
+			loadingFileContent = false;
+		} else {
+			// Leaving the editor open with an empty box would let Save wipe the content
 			toast.error($i18n.t('Failed to load file content.'));
+			selectedFileId = null;
+			selectedFile = null;
+			loadingFileContent = false;
 		}
 	};
+
+	const PREVIEWABLE_EXTENSIONS = new Set([
+		'pdf', 'docx', 'pptx', 'xls', 'xlsx', 'csv', 'md',
+		'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp',
+		'mp3', 'wav', 'ogg', 'm4a'
+	]);
+
+	// Whether the original file can be shown as more than its extracted text
+	const hasOriginalPreview = (file) => {
+		const name = file?.meta?.name ?? file?.filename ?? '';
+		return PREVIEWABLE_EXTENSIONS.has(name.split('.').pop()?.toLowerCase() ?? '');
+	};
+
+	// The file open in the drawer, in the shape FileItemModal expects
+	let previewItem = null;
+	$: if (selectedFile?.id !== previewItem?.id) {
+		showFilePreviewModal = false;
+		previewItem = selectedFile
+			? {
+					type: 'file',
+					id: selectedFile.id,
+					name: selectedFile?.meta?.name ?? selectedFile?.filename ?? '',
+					meta: selectedFile?.meta,
+					size: selectedFile?.meta?.size
+				}
+			: null;
+	}
 
 	const createFileFromText = (name, content) => {
 		const blob = new Blob([content], { type: 'text/plain' });
@@ -764,6 +808,11 @@
 			return;
 		}
 
+		// The editor is still empty until the content arrives
+		if (loadingFileContent) {
+			return;
+		}
+
 		isSaving = true;
 
 		try {
@@ -1002,6 +1051,12 @@
 		uploadFileHandler(file);
 	}}
 />
+
+{#if previewItem}
+	{#key previewItem.id}
+		<FileItemModal bind:show={showFilePreviewModal} item={previewItem} initialTab="preview" />
+	{/key}
+{/if}
 
 <NewDirectoryModal
 	bind:show={showNewDirectoryModal}
@@ -1368,10 +1423,21 @@
 											</div>
 										</div>
 
+										{#if hasOriginalPreview(selectedFile)}
+											<button
+												class="px-3 py-1.5 mr-2 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 transition"
+												on:click={() => {
+													showFilePreviewModal = true;
+												}}
+											>
+												{$i18n.t('Preview')}
+											</button>
+										{/if}
+
 										{#if knowledge?.write_access}
 											<button
 												class="px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-												disabled={isSaving}
+												disabled={isSaving || loadingFileContent}
 												on:click={() => {
 													updateFileContentHandler();
 												}}
@@ -1384,15 +1450,21 @@
 										{/if}
 									</div>
 
-									{#key selectedFile.id}
-										<textarea
-											class="w-full h-full text-sm outline-none resize-none px-4 py-3 bg-transparent text-gray-700 dark:text-gray-300"
-											bind:value={selectedFileContent}
-											disabled={!knowledge?.write_access}
-											aria-label={$i18n.t('File content')}
-											placeholder={$i18n.t('Add content here')}
-										/>
-									{/key}
+									{#if loadingFileContent}
+										<div class="flex-1 flex items-center justify-center">
+											<Spinner className="size-5" />
+										</div>
+									{:else}
+										{#key selectedFile.id}
+											<textarea
+												class="w-full h-full text-sm outline-none resize-none px-4 py-3 bg-transparent text-gray-700 dark:text-gray-300"
+												bind:value={selectedFileContent}
+												disabled={!knowledge?.write_access}
+												aria-label={$i18n.t('File content')}
+												placeholder={$i18n.t('Add content here')}
+											/>
+										{/key}
+									{/if}
 								</div>
 							</div>
 						</Drawer>

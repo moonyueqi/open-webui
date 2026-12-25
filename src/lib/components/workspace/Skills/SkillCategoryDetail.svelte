@@ -16,19 +16,38 @@
 		deleteSkillCategoryById,
 		updateSkillCategoryAccessGrants
 	} from '$lib/apis/skill-categories';
-	import { deleteSkillById, getSkills } from '$lib/apis/skills';
+	import {
+		cloneSkill,
+		deleteSkillById,
+		downloadSkillBlob,
+		exportSkillBundle,
+		getSkills,
+		skillError,
+		type SkillExportFormat
+	} from '$lib/apis/skills';
 	import { capitalizeFirstLetter } from '$lib/utils';
+	import { flyAndScale } from '$lib/utils/transitions';
+	import { DropdownMenu } from 'bits-ui';
+	import { v4 as uuidv4 } from 'uuid';
 
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import AccessControlModal from '../common/AccessControlModal.svelte';
 	import ViewSelector from '../common/ViewSelector.svelte';
+	import SkillMenu from './SkillMenu.svelte';
+	import SkillImportModal from './SkillImportModal.svelte';
 	import Plus from '../../icons/Plus.svelte';
 	import GarbageBin from '../../icons/GarbageBin.svelte';
 	import Search from '../../icons/Search.svelte';
 	import XMark from '../../icons/XMark.svelte';
+	import ArrowUpTray from '../../icons/ArrowUpTray.svelte';
+	import EllipsisHorizontal from '../../icons/EllipsisHorizontal.svelte';
+	import Document from '../../icons/Document.svelte';
+	import FolderOpen from '../../icons/FolderOpen.svelte';
+	import Link from '../../icons/Link.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -42,6 +61,47 @@
 	let showDeleteConfirm = false;
 	let deleteSkillItem: any = null;
 	let showAccessControlModal = false;
+
+	let showImport = false;
+	let importFiles: File[] = [];
+	let importFromUrl = false;
+	let importInput: HTMLInputElement;
+	let importFolderInput: HTMLInputElement;
+
+	$: canManageSkills = $user?.role === 'admin' || $user?.permissions?.workspace?.skills;
+
+	const openImport = (files: File[], fromUrl = false) => {
+		if (!files.length && !fromUrl) return;
+		importFiles = files;
+		importFromUrl = fromUrl;
+		showImport = true;
+	};
+
+	const cloneHandler = async (skill: any) => {
+		try {
+			// Ids and names are unique, so the copy gets a short random suffix.
+			const suffix = uuidv4().slice(0, 7);
+			const copy = await cloneSkill(localStorage.token, skill.id, {
+				id: `${skill.id}-${suffix}`,
+				name: `${skill.name} (${suffix})`
+			});
+			await _skillsStore.set(await getSkills(localStorage.token));
+			await goto(`/workspace/skills/edit?id=${encodeURIComponent(copy.id)}`);
+		} catch (error) {
+			toast.error(skillError(error));
+		}
+	};
+
+	const exportHandler = async (skill: any, format: SkillExportFormat) => {
+		try {
+			downloadSkillBlob(
+				await exportSkillBundle(localStorage.token, format, [skill.id]),
+				`${skill.id}.${format}`
+			);
+		} catch (error) {
+			toast.error(skillError(error));
+		}
+	};
 
 	let query = '';
 	let viewOption = '';
@@ -192,6 +252,41 @@
 		}}
 	/>
 
+	<SkillImportModal
+		bind:show={showImport}
+		files={importFiles}
+		fromUrl={importFromUrl}
+		categoryId={id}
+		onImported={async () => {
+			toast.success($i18n.t('Skill imported successfully'));
+			skillsPage = 1;
+			await loadSkills();
+			await _skillsStore.set(await getSkills(localStorage.token));
+		}}
+	/>
+	<input
+		bind:this={importInput}
+		type="file"
+		accept=".skill,.zip,.json,.md"
+		multiple
+		hidden
+		on:change={() => {
+			openImport(Array.from(importInput.files ?? []));
+			importInput.value = '';
+		}}
+	/>
+	<input
+		bind:this={importFolderInput}
+		type="file"
+		webkitdirectory
+		multiple
+		hidden
+		on:change={() => {
+			openImport(Array.from(importFolderInput.files ?? []));
+			importFolderInput.value = '';
+		}}
+	/>
+
 	<div class="flex flex-col w-full h-full min-h-0">
 		<div class="flex flex-col gap-2 px-1 mt-1.5 mb-4 shrink-0">
 			<div class="flex justify-between items-center">
@@ -267,6 +362,54 @@
 							</svg>
 							{$i18n.t('Access')}
 						</button>
+					{/if}
+
+					{#if category.write_access && canManageSkills}
+						<Dropdown>
+							<div
+								class="px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-black dark:bg-gray-800 dark:hover:bg-gray-700 dark:text-gray-200 transition font-medium text-sm flex items-center gap-1.5 border border-gray-200/60 dark:border-gray-700/60"
+							>
+								<ArrowUpTray className="size-3.5" strokeWidth="2.5" />
+								<div class="hidden md:block text-xs">{$i18n.t('Import')}</div>
+							</div>
+
+							<div slot="content">
+								<DropdownMenu.Content
+									class="w-full max-w-[230px] rounded-2xl px-1 py-1 border border-gray-100 dark:border-gray-800 z-50 bg-white dark:bg-gray-850 dark:text-white shadow-lg"
+									sideOffset={4}
+									side="bottom"
+									align="end"
+									transition={flyAndScale}
+								>
+									<DropdownMenu.Item
+										class="select-none flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
+										on:click={() => importInput.click()}
+									>
+										<Document />
+										<div class="flex flex-col">
+											<span>{$i18n.t('Import files')}</span>
+											<span class="text-[10px] text-gray-400">.skill / .zip / .md / .json</span>
+										</div>
+									</DropdownMenu.Item>
+									<DropdownMenu.Item
+										class="select-none flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
+										on:click={() => importFolderInput.click()}
+									>
+										<FolderOpen />
+										<div class="flex items-center">{$i18n.t('Import a folder')}</div>
+									</DropdownMenu.Item>
+									{#if $user?.role === 'admin'}
+										<DropdownMenu.Item
+											class="select-none flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
+											on:click={() => openImport([], true)}
+										>
+											<Link />
+											<div class="flex items-center">{$i18n.t('Import from URL')}</div>
+										</DropdownMenu.Item>
+									{/if}
+								</DropdownMenu.Content>
+							</div>
+						</Dropdown>
 					{/if}
 
 					{#if category.write_access}
@@ -403,23 +546,39 @@
 									</a>
 								</div>
 
-								{#if category.write_access}
+								{#if category.write_access || canManageSkills}
 									<div
-										class="flex flex-row gap-0.5 self-center opacity-0 group-hover:opacity-100 transition-opacity"
+										class="flex flex-row gap-0.5 self-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
 									>
-										<Tooltip content={$i18n.t('Delete')}>
-											<button
-												class="self-center w-fit text-sm p-1.5 dark:text-gray-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 rounded-xl"
-												type="button"
-												aria-label={$i18n.t('Delete')}
-												on:click|preventDefault|stopPropagation={() => {
-													deleteSkillItem = skill;
-													showDeleteConfirm = true;
-												}}
+										{#if canManageSkills}
+											<SkillMenu
+												cloneHandler={category.write_access ? () => cloneHandler(skill) : null}
+												exportHandler={(format) => exportHandler(skill, format)}
 											>
-												<GarbageBin />
-											</button>
-										</Tooltip>
+												<div
+													class="self-center w-fit text-sm p-1.5 dark:text-gray-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 rounded-xl"
+													aria-label={$i18n.t('More')}
+												>
+													<EllipsisHorizontal className="size-5" />
+												</div>
+											</SkillMenu>
+										{/if}
+
+										{#if category.write_access}
+											<Tooltip content={$i18n.t('Delete')}>
+												<button
+													class="self-center w-fit text-sm p-1.5 dark:text-gray-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 rounded-xl"
+													type="button"
+													aria-label={$i18n.t('Delete')}
+													on:click|preventDefault|stopPropagation={() => {
+														deleteSkillItem = skill;
+														showDeleteConfirm = true;
+													}}
+												>
+													<GarbageBin />
+												</button>
+											</Tooltip>
+										{/if}
 									</div>
 								{/if}
 							</div>

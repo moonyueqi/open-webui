@@ -1786,6 +1786,17 @@ ENABLE_CHAT_FILES_TOOLS = PersistentConfig(
     os.environ.get("ENABLE_CHAT_FILES_TOOLS", "False").lower() == "true",
 )
 
+# When enabled, skills picked for a chat are only listed for the model (name
+# and description), which loads the full instructions of one with view_skill
+# when it needs it, instead of every selected skill being sent in full with
+# each message. Requires native function calling and builtin tools; without
+# them the selected skills are still sent in full.
+ENABLE_SKILL_LAZY_LOADING = PersistentConfig(
+    "ENABLE_SKILL_LAZY_LOADING",
+    "skills.lazy_loading.enable",
+    os.environ.get("ENABLE_SKILL_LAZY_LOADING", "False").lower() == "true",
+)
+
 # Sub-agents: model delegates sub-tasks via delegate_task builtin tool.
 ENABLE_SUBAGENTS = PersistentConfig(
     "ENABLE_SUBAGENTS",

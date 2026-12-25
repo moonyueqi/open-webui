@@ -25,6 +25,8 @@
 	import dayjs from 'dayjs';
 	import Spinner from './Spinner.svelte';
 	import PDFViewer from './PDFViewer.svelte';
+	import DocxPreview from './DocxPreview.svelte';
+	import PptxPreview from './PptxPreview.svelte';
 	import Reset from '../icons/Reset.svelte';
 
 	import panzoom, { type PanZoom } from 'panzoom';
@@ -32,6 +34,8 @@
 	export let item;
 	export let show = false;
 	export let edit = false;
+	// Tab shown when the modal opens: '' (extracted content) or 'preview'
+	export let initialTab = '';
 
 	let enableFullContent = false;
 	let loading = false;
@@ -40,6 +44,17 @@
 	let isAudio = false;
 	let isImage = false;
 	let isExcel = false;
+	let isDocx = false;
+	let isPptx = false;
+
+	// DOCX / PPTX previews are built from the original file, and only once
+	// the Preview tab is opened: rendering a large deck takes a while.
+	let officeLoading = false;
+	let docxData: ArrayBuffer | null = null;
+	let docxError = false;
+	let pptxSlides: string[] = [];
+	let pptxCurrentSlide = 0;
+	let pptxError = false;
 
 	let selectedTab = '';
 	let excelWorkbook: WorkBook | null = null;
@@ -128,6 +143,63 @@
 				item.name.toLowerCase().endsWith('.xlsx') ||
 				item.name.toLowerCase().endsWith('.csv')));
 
+	$: isDocx =
+		item?.meta?.content_type ===
+			'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+		(item?.name && item.name.toLowerCase().endsWith('.docx'));
+
+	$: isPptx =
+		item?.meta?.content_type ===
+			'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+		(item?.name && item.name.toLowerCase().endsWith('.pptx'));
+
+	const loadDocxContent = async () => {
+		try {
+			docxError = false;
+			const arrayBuffer = await getFileContentById(item.id);
+			if (!arrayBuffer) throw new Error('Empty file content');
+			docxData = arrayBuffer;
+		} catch (error) {
+			console.error('Error loading DOCX file:', error);
+			docxError = true;
+		}
+	};
+
+	const loadPptxContent = async () => {
+		try {
+			pptxError = false;
+			const [arrayBuffer, { pptxToImages }] = await Promise.all([
+				getFileContentById(item.id),
+				import('$lib/utils/pptxToHtml')
+			]);
+			if (!arrayBuffer) throw new Error('Empty file content');
+			const result = await pptxToImages(arrayBuffer);
+			pptxSlides = result.images;
+			pptxCurrentSlide = 0;
+		} catch (error) {
+			console.error('Error loading PPTX file:', error);
+			pptxError = true;
+		}
+	};
+
+	const loadOfficePreview = async () => {
+		if (officeLoading) return;
+
+		if (isDocx && !docxData && !docxError) {
+			officeLoading = true;
+			await loadDocxContent();
+			officeLoading = false;
+		} else if (isPptx && pptxSlides.length === 0 && !pptxError) {
+			officeLoading = true;
+			await loadPptxContent();
+			officeLoading = false;
+		}
+	};
+
+	$: if (show && selectedTab === 'preview' && (isDocx || isPptx)) {
+		loadOfficePreview();
+	}
+
 	const loadExcelContent = async () => {
 		try {
 			excelError = '';
@@ -171,8 +243,13 @@
 	}
 
 	const loadContent = async () => {
-		selectedTab = '';
+		selectedTab = initialTab;
 		expandedContent = false;
+		docxData = null;
+		docxError = false;
+		pptxSlides = [];
+		pptxCurrentSlide = 0;
+		pptxError = false;
 		if (item?.type === 'collection') {
 			loading = true;
 
@@ -354,7 +431,7 @@
 					</div>
 				{/if}
 
-				{#if isAudio || isPDF || isExcel || isCode || isMarkdown}
+				{#if isAudio || isPDF || isExcel || isCode || isMarkdown || isDocx || isPptx}
 					<div
 						class="flex mb-2.5 scrollbar-none overflow-x-auto w-full border-b border-gray-50 dark:border-gray-850/30 text-center text-sm font-medium bg-transparent dark:text-gray-200"
 					>
@@ -516,7 +593,7 @@
 					{:else if isCode}
 						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm relative">
 							<CodeBlock
-								code={item.file.data.content}
+								code={item?.file?.data?.content ?? ''}
 								lang={item.name.split('.').pop()}
 								token={null}
 								edit={false}
@@ -528,8 +605,38 @@
 						<div
 							class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm prose dark:prose-invert max-w-full"
 						>
-							<Markdown content={item.file.data.content} id="markdown-viewer" />
+							<Markdown content={item?.file?.data?.content ?? ''} id="markdown-viewer" />
 						</div>
+					{:else if isDocx}
+						{#if docxError}
+							<div class="text-red-500 text-sm p-4">
+								{$i18n.t('Failed to load DOCX file. Please try downloading it instead.')}
+							</div>
+						{:else if docxData}
+							<DocxPreview data={docxData} className="h-[60vh]" />
+						{:else}
+							<div class="flex items-center justify-center py-6">
+								<Spinner className="size-5" />
+							</div>
+						{/if}
+					{:else if isPptx}
+						{#if pptxError}
+							<div class="text-red-500 text-sm p-4">
+								{$i18n.t('Failed to load PPTX file. Please try downloading it instead.')}
+							</div>
+						{:else if pptxSlides.length > 0}
+							<PptxPreview
+								slides={pptxSlides}
+								bind:currentSlide={pptxCurrentSlide}
+								className="h-[60vh]"
+							/>
+						{:else if officeLoading}
+							<div class="flex items-center justify-center py-6">
+								<Spinner className="size-5" />
+							</div>
+						{:else}
+							<div class="text-gray-500 text-sm p-4">{$i18n.t('No content available')}</div>
+						{/if}
 					{:else}
 						<div class="max-h-96 overflow-scroll scrollbar-hidden text-xs whitespace-pre-wrap">
 							{(item?.file?.data?.content ?? '').trim() || 'No content'}

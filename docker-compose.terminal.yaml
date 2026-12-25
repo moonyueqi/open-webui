@@ -1,0 +1,66 @@
+# =====================================================================
+# Open Terminal：给模型用的隔离执行环境（可选组件）
+# ---------------------------------------------------------------------
+# 作用：
+#   - 聊天里选中终端后，模型可以在这个容器里执行命令、读写文件。
+#   - 带脚本的技能（工作区 → 技能）在聊天中会被自动同步到容器内，
+#     模型按技能说明直接运行其中的脚本。Open WebUI 自身不执行任何脚本。
+#   - 命令只在本容器内运行，看不到 leadsee-webui 容器的数据库、密钥，
+#     也看不到宿主机文件（本文件没有挂载任何宿主机目录）。
+#
+# 启动（与主 compose 文件叠加使用）：
+#   docker compose -f docker-compose.yaml -f docker-compose.terminal.yaml up -d
+#
+# 内网部署（与主镜像相同的流程：构建机打包，部署机加载）：
+#   构建机（有外网）：
+#     docker compose -f docker-compose.yaml -f docker-compose.terminal.yaml build open-terminal
+#     docker save leadsee-terminal:local -o leadsee-terminal.tar
+#   部署机（纯内网）：
+#     docker load -i leadsee-terminal.tar
+#   注意：内网部署机不要执行 build（拉不到基础镜像和软件源）。
+#
+# 首次接入：
+#   1. 在 .env 里设置 OPEN_TERMINAL_API_KEY（openssl rand -hex 32）。
+#   2. 启动后，管理员在「管理面板 → 设置 → 扩展功能 → Open Terminal」添加连接：
+#        URL：http://open-terminal:8000      密钥：同 OPEN_TERMINAL_API_KEY
+#      并在连接的访问控制里选择允许使用的用户或用户组（默认仅管理员可用）。
+#      全新部署也可以用 .env 里的 TERMINAL_SERVER_CONNECTIONS 预置，见
+#      .env.intranet.example 第 [15] 节。
+#   3. 模型需开启「原生函数调用」，否则无法连续调用终端工具。
+# =====================================================================
+
+services:
+  open-terminal:
+    # 基于 Open Terminal 官方完整镜像（预装 Python、Node.js、LibreOffice、
+    # pandoc、poppler 等，约 7 GB），再补上官方文档类技能（docx / pptx /
+    # xlsx / pdf）还缺的依赖，详见 Dockerfile.terminal。
+    # 官方的 slim 等精简镜像不带这些程序，也不支持下面的多用户模式。
+    build:
+      context: .
+      dockerfile: Dockerfile.terminal
+    image: leadsee-terminal:${TERMINAL_DOCKER_TAG:-local}
+    container_name: leadsee-terminal
+    environment:
+      # 必填。未设置时 compose 会直接报错，避免以空密钥启动。
+      - OPEN_TERMINAL_API_KEY=${OPEN_TERMINAL_API_KEY:?请在 .env 中设置 OPEN_TERMINAL_API_KEY}
+      # 多用户模式：每个 Open WebUI 用户在容器里有自己的系统账号和主目录，
+      # 文件、命令互不混在一起。
+      # 注意：这只是把工作区分开，不是安全边界——所有人仍共用一个容器，
+      # 只适合内部互信的用户群。
+      - OPEN_TERMINAL_MULTI_USER=${OPEN_TERMINAL_MULTI_USER:-true}
+      - TZ=Asia/Shanghai
+    volumes:
+      # 多用户模式下各用户的主目录都在 /home 下；单用户模式只用到 /home/user。
+      - leadsee-terminal:/home
+    # 不映射端口：只有同一 compose 网络里的 leadsee-webui 能访问它。
+    # 需要从宿主机调试时再临时打开：
+    # ports:
+    #   - 127.0.0.1:8000:8000
+    restart: unless-stopped
+
+  leadsee-webui:
+    depends_on:
+      - open-terminal
+
+volumes:
+  leadsee-terminal: {}

@@ -325,6 +325,10 @@ class SkillCategoriesTable:
                 ]
                 for sid in skill_ids:
                     AccessGrants.revoke_all_access("skill", sid, db=db)
+                # Local import: skill_history is only needed for this cascade.
+                from open_webui.models.skill_history import SkillHistories
+
+                SkillHistories.delete_history_by_skill_ids(skill_ids, db)
                 db.query(Skill).filter_by(category_id=id).delete()
                 db.commit()
 

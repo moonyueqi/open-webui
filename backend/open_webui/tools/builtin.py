@@ -1466,8 +1466,7 @@ async def list_knowledge_bases(
 
         knowledge_bases = []
         for knowledge_base in result.items:
-            files = Knowledges.get_files_by_id(knowledge_base.id)
-            file_count = len(files) if files else 0
+            file_count = Knowledges.get_file_count_by_id(knowledge_base.id)
 
             knowledge_bases.append(
                 {
@@ -1525,8 +1524,7 @@ async def search_knowledge_bases(
 
         knowledge_bases = []
         for knowledge_base in result.items:
-            files = Knowledges.get_files_by_id(knowledge_base.id)
-            file_count = len(files) if files else 0
+            file_count = Knowledges.get_file_count_by_id(knowledge_base.id)
 
             knowledge_bases.append(
                 {
@@ -2469,17 +2467,47 @@ async def query_knowledge_bases(
 # =============================================================================
 
 
+def _skill_for_tool(skill: str, user: dict):
+    """Resolve the skill a tool call refers to, by id or by name.
+
+    Returns ``(skill, files)``. Raises ValueError when there is no such active
+    skill or the user may not read it.
+    """
+    from types import SimpleNamespace
+
+    from open_webui.models.skills import Skills
+    from open_webui.routers.skills import has_skill_access
+
+    reference = (skill or "").strip()
+    found = (
+        Skills.get_skill_by_id(reference)
+        or Skills.get_skill_by_id(reference.lower())
+        or Skills.get_skill_by_name(reference)
+    )
+    if not found or not found.is_active:
+        raise ValueError(f"Skill '{skill}' not found")
+
+    actor = SimpleNamespace(id=user.get("id"), role=user.get("role", "user"))
+    if not has_skill_access(actor, found, "read", None):
+        raise ValueError("Access denied")
+
+    return found, Skills.get_skill_files(found.id) or []
+
+
 async def view_skill(
     name: str,
     __request__: Request = None,
     __user__: dict = None,
+    __metadata__: dict = None,
 ) -> str:
     """
     Load the full instructions of a skill by its name from the available skills manifest.
     Use this when you need detailed instructions for a skill listed in <available_skills>.
+    If the skill has supporting files (scripts, references, templates), the result says
+    where they are: in "directory" on the terminal, or in "files" to read with read_skill_file.
 
     :param name: The name of the skill to load (as shown in the manifest)
-    :return: The full skill instructions as markdown content
+    :return: The skill id, its full instructions as markdown content, and its supporting files
     """
     if __request__ is None:
         return json.dumps({"error": "Request context not available"})
@@ -2488,41 +2516,169 @@ async def view_skill(
         return json.dumps({"error": "User context not available"})
 
     try:
-        from open_webui.models.skills import Skills
-        from open_webui.models.access_grants import AccessGrants
+        from open_webui.utils.skill_files import (
+            ROOT_FILE,
+            bounded_skill_manifest,
+            file_summaries,
+            supporting_paths,
+            terminal_skill_hint,
+        )
 
-        user_id = __user__.get("id")
+        skill, files = _skill_for_tool(name, __user__)
 
-        # Direct DB lookup by unique name
-        skill = Skills.get_skill_by_name(name)
+        # Copied onto the chat's terminal by the chat pipeline: point there.
+        directory = ((__metadata__ or {}).get("skill_directories") or {}).get(skill.id)
+        if directory:
+            return json.dumps(
+                {
+                    "id": skill.id,
+                    "name": skill.name,
+                    "content": skill.content,
+                    "directory": directory,
+                    "note": terminal_skill_hint(directory, supporting_paths(files)),
+                },
+                ensure_ascii=False,
+            )
 
-        if not skill or not skill.is_active:
-            return json.dumps({"error": f"Skill '{name}' not found"})
-
-        # Check user access
-        user_role = __user__.get("role", "user")
-        if user_role != "admin" and skill.user_id != user_id:
-            user_group_ids = [
-                group.id for group in Groups.get_groups_by_member_id(user_id)
-            ]
-            if not AccessGrants.has_access(
-                user_id=user_id,
-                resource_type="skill",
-                resource_id=skill.id,
-                permission="read",
-                user_group_ids=set(user_group_ids),
-            ):
-                return json.dumps({"error": "Access denied"})
+        supporting = [
+            {
+                "path": f["path"],
+                "size": f["size"],
+                **({"binary": True} if f["encoding"] else {}),
+            }
+            for f in file_summaries(files)
+            if f["path"] != ROOT_FILE
+        ]
 
         return json.dumps(
             {
+                "id": skill.id,
                 "name": skill.name,
                 "content": skill.content,
+                **(bounded_skill_manifest(supporting) if supporting else {}),
             },
             ensure_ascii=False,
         )
+    except ValueError as e:
+        return json.dumps({"error": str(e)})
     except Exception as e:
         log.exception(f"view_skill error: {e}")
+        return json.dumps({"error": str(e)})
+
+
+async def read_skill_file(
+    skill: str,
+    path: str,
+    offset: int = 0,
+    max_chars: int = 10000,
+    __request__: Request = None,
+    __user__: dict = None,
+) -> str:
+    """
+    Read a supporting file of a skill (a script, reference document or template).
+    Long files are returned in pages: when "next_offset" is not null, call again
+    with that offset to continue.
+
+    :param skill: The skill id (or name) the file belongs to
+    :param path: Relative path of the file within the skill, as listed for the skill
+    :param offset: Character offset to start reading from (default 0)
+    :param max_chars: Maximum number of characters to return (default 10000, at most 20000)
+    :return: JSON with the file path, its content and next_offset
+    """
+    if __request__ is None:
+        return json.dumps({"error": "Request context not available"})
+
+    if not __user__:
+        return json.dumps({"error": "User context not available"})
+
+    try:
+        from open_webui.utils.skill_files import file_summaries, skill_content_page
+
+        _, files = _skill_for_tool(skill, __user__)
+        file = next((f for f in files if f["path"] == path), None)
+        if file is None:
+            return json.dumps({"error": f"File '{path}' not found in this skill"})
+        if file.get("encoding"):
+            return json.dumps(
+                {
+                    **file_summaries([file])[0],
+                    "error": "Binary file; its content cannot be read as text",
+                },
+                ensure_ascii=False,
+            )
+
+        return json.dumps(
+            {
+                "path": path,
+                **skill_content_page(
+                    file["content"], int(offset or 0), int(max_chars or 10000)
+                ),
+            },
+            ensure_ascii=False,
+        )
+    except ValueError as e:
+        return json.dumps({"error": str(e)})
+    except Exception as e:
+        log.exception(f"read_skill_file error: {e}")
+        return json.dumps({"error": str(e)})
+
+
+async def grep_skill_files(
+    skill: str,
+    pattern: str,
+    path: Optional[str] = None,
+    case_insensitive: bool = True,
+    max_results: int = 10,
+    __request__: Request = None,
+    __user__: dict = None,
+) -> str:
+    """
+    Search the text files of a skill for a text or regex pattern, line by line.
+    Use it to locate the relevant file or passage before reading with read_skill_file.
+
+    :param skill: The skill id (or name) to search
+    :param pattern: The text or regex pattern to search for
+    :param path: Optional file path to search within a single file
+    :param case_insensitive: If true (default), ignore case when matching
+    :param max_results: Maximum number of matching lines to return (default 10, at most 30)
+    :return: JSON with matching lines (path, line number, text) and the total match count
+    """
+    if __request__ is None:
+        return json.dumps({"error": "Request context not available"})
+
+    if not __user__:
+        return json.dumps({"error": "User context not available"})
+
+    if not pattern or not pattern.strip():
+        return json.dumps({"error": "Pattern is required"})
+
+    if isinstance(path, str) and path.lower() in ("none", "null", ""):
+        path = None
+
+    try:
+        from open_webui.utils.skill_files import grep_skill_content
+
+        _, files = _skill_for_tool(skill, __user__)
+        if path is not None:
+            file = next((f for f in files if f["path"] == path), None)
+            if file is None:
+                return json.dumps({"error": f"File '{path}' not found in this skill"})
+            if file.get("encoding"):
+                return json.dumps({"error": "File is not a text file"})
+            files = [file]
+
+        result = await asyncio.to_thread(
+            grep_skill_content,
+            files,
+            pattern,
+            case_insensitive,
+            int(max_results or 10),
+        )
+        return json.dumps(result, ensure_ascii=False)
+    except ValueError as e:
+        return json.dumps({"error": str(e)})
+    except Exception as e:
+        log.exception(f"grep_skill_files error: {e}")
         return json.dumps({"error": str(e)})
 
 

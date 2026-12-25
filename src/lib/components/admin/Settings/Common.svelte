@@ -88,6 +88,21 @@
 
 						<Switch bind:state={adminConfig.ENABLE_CHAT_FILES_TOOLS} />
 					</div>
+
+					<div class=" mb-2.5 flex w-full justify-between pr-2">
+						<Tooltip
+							content={$i18n.t(
+								'Skills picked for a chat are only listed for the model, which reads the full instructions of one when it needs it, instead of every selected skill being sent in full with each message. Requires a model that supports tool calling.'
+							)}
+							placement="top-start"
+						>
+							<div class=" self-center text-xs font-medium">
+								{$i18n.t('Load selected skills on demand')}
+							</div>
+						</Tooltip>
+
+						<Switch bind:state={adminConfig.ENABLE_SKILL_LAZY_LOADING} />
+					</div>
 				</div>
 			</div>
 		{/if}

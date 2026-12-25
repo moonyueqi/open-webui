@@ -4,7 +4,7 @@ import time
 from typing import Optional
 import uuid
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from open_webui.internal.db import Base, JSONField, get_db, get_db_context
 
 from open_webui.models.files import (
@@ -196,6 +196,22 @@ class KnowledgeFileListResponse(BaseModel):
     total: int
 
 
+def _file_listing_fields(file: File) -> dict:
+    """File fields for a listing. File.data holds the full extracted text of
+    the document, so listings load the row with defer(File.data) and must not
+    touch that attribute here (doing so would fetch it again, row by row)."""
+    return {
+        "id": file.id,
+        "user_id": file.user_id,
+        "hash": file.hash,
+        "filename": file.filename,
+        "path": file.path,
+        "meta": file.meta,
+        "created_at": file.created_at,
+        "updated_at": file.updated_at,
+    }
+
+
 class KnowledgeTable:
     def _get_access_grants(
         self, knowledge_id: str, db: Optional[Session] = None
@@ -366,8 +382,12 @@ class KnowledgeTable:
         try:
             with get_db_context(db) as db:
                 # Base query: join Knowledge → KnowledgeFile → File
+                # File.data (the extracted text) is left out of the listing and
+                # of the count that wraps this query; the content search below
+                # filters on it without fetching it.
                 query = (
                     db.query(File, User, Knowledge)
+                    .options(defer(File.data))
                     .join(KnowledgeFile, File.id == KnowledgeFile.file_id)
                     .join(Knowledge, KnowledgeFile.knowledge_id == Knowledge.id)
                     .outerjoin(User, User.id == KnowledgeFile.user_id)
@@ -399,8 +419,9 @@ class KnowledgeTable:
                 # Order by file changes
                 query = query.order_by(File.updated_at.desc(), File.id.asc())
 
-                # Count before pagination
-                total = query.count()
+                # Count before pagination. Query.count() would wrap the whole
+                # select, File.data included, in a subquery.
+                total = query.with_entities(func.count()).order_by(None).scalar()
 
                 if skip:
                     query = query.offset(skip)
@@ -413,7 +434,7 @@ class KnowledgeTable:
                 for file, user, knowledge in rows:
                     items.append(
                         FileUserResponse(
-                            **FileModel.model_validate(file).model_dump(),
+                            **_file_listing_fields(file),
                             user=(
                                 UserResponse(
                                     **UserModel.model_validate(user).model_dump()
@@ -559,8 +580,11 @@ class KnowledgeTable:
     ) -> KnowledgeFileListResponse:
         try:
             with get_db_context(db) as db:
+                # File.data (the extracted text) is left out of the listing and
+                # of the count that wraps this query.
                 query = (
                     db.query(File, User, KnowledgeFile.directory_id)
+                    .options(defer(File.data))
                     .join(KnowledgeFile, File.id == KnowledgeFile.file_id)
                     .outerjoin(User, User.id == KnowledgeFile.user_id)
                     .filter(KnowledgeFile.knowledge_id == knowledge_id)
@@ -609,8 +633,9 @@ class KnowledgeTable:
                 # Apply sort with secondary key for deterministic pagination
                 query = query.order_by(primary_sort, File.id.asc())
 
-                # Count BEFORE pagination
-                total = query.count()
+                # Count BEFORE pagination. Query.count() would wrap the whole
+                # select, File.data included, in a subquery.
+                total = query.with_entities(func.count()).order_by(None).scalar()
 
                 if skip:
                     query = query.offset(skip)
@@ -641,7 +666,7 @@ class KnowledgeTable:
                 for file, user, file_directory_id in items:
                     files.append(
                         FileUserResponse(
-                            **FileModel.model_validate(file).model_dump(),
+                            **_file_listing_fields(file),
                             user=(
                                 UserResponse(
                                     **UserModel.model_validate(user).model_dump()
@@ -708,13 +733,51 @@ class KnowledgeTable:
         except Exception:
             return []
 
+    def get_file_count_by_id(
+        self, knowledge_id: str, db: Optional[Session] = None
+    ) -> int:
+        """Number of files in a knowledge base, without loading any of them."""
+        try:
+            with get_db_context(db) as db:
+                return (
+                    db.query(func.count(KnowledgeFile.file_id))
+                    .join(File, File.id == KnowledgeFile.file_id)
+                    .filter(KnowledgeFile.knowledge_id == knowledge_id)
+                    .scalar()
+                    or 0
+                )
+        except Exception:
+            return 0
+
     def get_file_metadatas_by_id(
         self, knowledge_id: str, db: Optional[Session] = None
     ) -> list[FileMetadataResponse]:
+        """Column-only listing: File.data holds each file's full extracted
+        text, which a metadata view must never load."""
         try:
             with get_db_context(db) as db:
-                files = self.get_files_by_id(knowledge_id, db=db)
-                return [FileMetadataResponse(**file.model_dump()) for file in files]
+                rows = (
+                    db.query(
+                        File.id,
+                        File.hash,
+                        File.meta,
+                        File.created_at,
+                        File.updated_at,
+                    )
+                    .join(KnowledgeFile, File.id == KnowledgeFile.file_id)
+                    .filter(KnowledgeFile.knowledge_id == knowledge_id)
+                    .all()
+                )
+                return [
+                    FileMetadataResponse(
+                        id=row.id,
+                        hash=row.hash,
+                        meta=row.meta,
+                        created_at=row.created_at,
+                        updated_at=row.updated_at,
+                    )
+                    for row in rows
+                ]
         except Exception:
             return []
 

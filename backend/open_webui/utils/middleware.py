@@ -74,6 +74,7 @@ from open_webui.retrieval.utils import get_sources_from_items
 
 
 from open_webui.utils.sanitize import sanitize_code
+from open_webui.utils.tag_scan import TagScanner, start_tag_pattern
 from open_webui.utils.chat import generate_chat_completion
 from open_webui.utils.task import (
     get_task_model_id,
@@ -2393,32 +2394,109 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     all_skill_ids = user_skill_ids | model_skill_ids
     available_skills = []
+    # Skills whose full instructions go into the system message. The others
+    # are only listed, for the model to read with view_skill.
+    injected_skill_ids = user_skill_ids
+    # Skills that come with supporting files next to SKILL.md.
+    skill_file_ids = []
     if all_skill_ids:
         from open_webui.models.skills import Skills as SkillsModel
+        from open_webui.utils.skill_files import skill_context_block, supporting_paths
 
-        accessible_skill_ids = {
-            s.id for s in SkillsModel.get_skills_by_user_id(user.id, "read")
+        # Only the skills this turn refers to are loaded and access-checked,
+        # in a stable order so the system prompt does not change between turns.
+        accessible_skills = {
+            s.id: s
+            for s in SkillsModel.get_skills_by_user_id(
+                user.id, "read", ids=list(all_skill_ids)
+            )
         }
         available_skills = [
             s
-            for sid in all_skill_ids
-            if sid in accessible_skill_ids
-            and (s := SkillsModel.get_skill_by_id(sid))
-            and s.is_active
+            for sid in sorted(all_skill_ids)
+            if (s := accessible_skills.get(sid)) and s.is_active
         ]
 
-        skill_descriptions = ""
+        # Supporting files are only reachable through the builtin skill tools,
+        # which need native function calling (see get_builtin_tools below).
+        skill_tools_enabled = (
+            payload_tools is None
+            and metadata.get("params", {}).get("function_calling") == "native"
+            and (model.get("info", {}).get("meta", {}).get("capabilities") or {}).get(
+                "builtin_tools", True
+            )
+        )
+
+        skill_resources = {}
+        skill_packages = []
         for skill in available_skills:
-            if skill.id in user_skill_ids:
+            files = SkillsModel.get_skill_files(skill.id) or []
+            skill_resources[skill.id] = supporting_paths(files)
+            if skill_resources[skill.id]:
+                skill_packages.append(
+                    {"id": skill.id, "version_id": skill.version_id, "files": files}
+                )
+
+        # With a terminal attached to the chat, skills that come with files are
+        # copied onto it, so their scripts can be run there. Skills that could
+        # not be copied stay readable through the skill tools.
+        skill_directories = {}
+        if terminal_id and skill_packages and payload_tools is None:
+            from open_webui.utils.skill_terminal import sync_skills_to_terminal
+
+            skill_directories = await sync_skills_to_terminal(
+                request, terminal_id, user, extra_params, skill_packages
+            )
+            metadata["skill_directories"] = skill_directories
+        skill_file_ids = [
+            package["id"]
+            for package in skill_packages
+            if package["id"] not in skill_directories
+        ]
+
+        # With "load selected skills on demand" on, the skills picked for the
+        # chat are listed too instead of being sent in full with every
+        # message. Reading one needs view_skill, so without the builtin skill
+        # tools the full instructions are still sent.
+        if request.app.state.config.ENABLE_SKILL_LAZY_LOADING and skill_tools_enabled:
+            injected_skill_ids = set()
+
+        skill_descriptions = ""
+        selected_skill_descriptions = ""
+        for skill in available_skills:
+            if skill.id in injected_skill_ids:
                 # User-selected: inject full content
                 form_data["messages"] = add_or_update_system_message(
-                    f'<skill name="{skill.name}">\n{skill.content}\n</skill>',
+                    skill_context_block(
+                        skill.id,
+                        skill.name,
+                        skill.content,
+                        skill_resources[skill.id],
+                        skill_tools_enabled,
+                        skill_directories.get(skill.id),
+                    ),
                     form_data["messages"],
                     append=True,
                 )
+            elif skill.id in user_skill_ids:
+                # User-selected, loaded on demand: name+description only
+                selected_skill_descriptions += f"<skill>\n<name>{skill.name}</name>\n<description>{skill.description or ''}</description>\n</skill>\n"
             else:
                 # Model-attached: name+description only
                 skill_descriptions += f"<skill>\n<name>{skill.name}</name>\n<description>{skill.description or ''}</description>\n</skill>\n"
+
+        if selected_skill_descriptions:
+            # Kept apart from <available_skills>: these were picked by the user
+            # for this chat, so the model should read and apply them itself.
+            form_data["messages"] = add_or_update_system_message(
+                "<selected_skills>\n"
+                "用户已为本次对话选用以下技能，其完整说明尚未提供。需要用到其中某个技能时，"
+                "先调用 view_skill（name 参数填技能名称）读取完整说明，再按说明作答，"
+                "不要让用户重新调用该技能。\n"
+                f"{selected_skill_descriptions}</selected_skills>",
+                form_data["messages"],
+                append=True,
+            )
 
         if skill_descriptions:
             form_data["messages"] = add_or_update_system_message(
@@ -2692,8 +2770,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     **extra_params,
                     "__event_emitter__": event_emitter,
                     "__skill_ids__": [
-                        s.id for s in available_skills if s.id not in user_skill_ids
+                        s.id for s in available_skills if s.id not in injected_skill_ids
                     ],
+                    "__skill_file_ids__": skill_file_ids,
                     "__files__": metadata.get("files", []),
                 },
                 features,
@@ -3281,6 +3360,10 @@ async def streaming_chat_response_handler(response, ctx):
 
         # Handle as a background task
         async def response_handler(response, events):
+            # How far each output item has already been searched for tags, so
+            # a chunk only costs a look at the text that arrived with it.
+            tag_scanner = TagScanner()
+
             def tag_output_handler(content_type, tags, output):
                 """
                 Detect special tags (reasoning, solution, code_interpreter) in streaming
@@ -3327,18 +3410,18 @@ async def streaming_chat_response_handler(response, ctx):
 
                 last_type = output[-1].get("type", "") if output else ""
 
+                def scan_key(item):
+                    item_id = item.get("id")
+                    return (item_id, content_type) if item_id else None
+
                 if last_type == "message":
                     # Use the output item's own text for tag detection
                     item_text = get_last_text(output)
-                    for start_tag, end_tag in tags:
-
-                        start_tag_pattern = rf"{re.escape(start_tag)}"
-                        if start_tag.startswith("<") and start_tag.endswith(">"):
-                            start_tag_pattern = (
-                                rf"<{re.escape(start_tag[1:-1])}(\s.*?)?>"
-                            )
-
-                        match = re.search(start_tag_pattern, item_text)
+                    found = tag_scanner.find_start_tag(
+                        scan_key(output[-1]), item_text, tags
+                    )
+                    # At most one pass: the first tag found ends the search
+                    for match, start_tag, end_tag in [found] if found else []:
                         if match:
                             try:
                                 attr_content = match.group(1) if match.group(1) else ""
@@ -3454,17 +3537,12 @@ async def streaming_chat_response_handler(response, ctx):
                     else:
                         block_content = get_last_text(output)
 
-                    if re.search(end_tag_pattern, block_content):
+                    if tag_scanner.has_end_tag(scan_key(item), block_content, end_tag):
                         end_flag = True
 
                         # Strip start and end tags from content
-                        start_tag_pattern = rf"{re.escape(start_tag)}"
-                        if start_tag.startswith("<") and start_tag.endswith(">"):
-                            start_tag_pattern = (
-                                rf"<{re.escape(start_tag[1:-1])}(\s.*?)?>"
-                            )
                         block_content = re.sub(
-                            start_tag_pattern, "", block_content
+                            start_tag_pattern(start_tag), "", block_content
                         ).strip()
 
                         end_tag_regex = re.compile(end_tag_pattern, re.DOTALL)
